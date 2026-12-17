@@ -115,6 +115,16 @@ namespace StrmGuard.Tasks
 
             progress.Report(5);
 
+            // 小雅/CD2 一类同步工具产出的文件名常是 SxxExx；如果这批文件在「电影」类型的库里，
+            // Emby 不会按剧集解析，会退化成一个叫「Season 01」的 Movie 条目。这里提前给出提示。
+            var episodeLike = files.Count(StrmFile.LooksLikeEpisode);
+            if (episodeLike > 0)
+            {
+                _logger.Info("STRM Guard: 本批 {0} 个 strm 中有 {1} 个是 SxxExx 剧集命名；" +
+                             "请确认它们落在「电视节目」类型的媒体库，否则 Emby 会按电影解析成同名条目",
+                    files.Count, episodeLike);
+            }
+
             var changed = new List<string>();
             var stateStore = runtime.State;
 
@@ -195,6 +205,9 @@ namespace StrmGuard.Tasks
                         await Task.Delay(cfg.InventoryBatchDelayMs, cancellationToken).ConfigureAwait(false);
                     }
                 }
+
+                _logger.Info("STRM Guard: 已向 Emby 上报 {0} 个文件变更，条目会在「库监视去抖」时间（默认 90 秒，可调到 30 秒）后出现",
+                    changed.Count);
             }
 
             // ── 死链检测（可选，走风控闸门）

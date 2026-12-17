@@ -136,10 +136,14 @@ namespace StrmGuard.Tuning
                 cfg.SimultaneousStreamLimit, cfg.SimultaneousStreamLimit,
                 "0 = 不限制。要按上行带宽卡：人数 ≈ 上行 Mbps / 单路码率 Mbps（4K 直连按 60~80 Mbps 估）", false));
 
-            // ── 7. 库监视延迟：strm 批量重建时把密集事件合并，减少重复扫描
+            // ── 7. 库监视去抖：这一项有两个作用，一是不让批量同步触发几十次扫描，二是决定「入库可见延迟」
+            var monitorDelay = cfg.LibraryMonitorDelaySeconds;
+            var wantDelay = monitorDelay > 60 || monitorDelay <= 0 ? 30 : monitorDelay;
             health.Items.Add(Item("LibraryMonitorDelaySeconds", "库监视去抖 (秒)",
-                cfg.LibraryMonitorDelaySeconds, 30,
-                "strm 批量生成/重建时，3 秒去抖会让 Emby 连续触发几十次扫描；30 秒能合并成 1~2 次", true));
+                monitorDelay, wantDelay,
+                "上报文件变更后，Emby 要等这个时间去抖完才真正建条目；" +
+                "实测 4.10 默认 90 秒、4.9 常见 300 秒，改成 30 秒后 strm 入库基本「点上就出来」；" +
+                "别设 0 或 3~5 秒，批量同步时会连触发几十次扫描把库锁死", true));
 
             // ── 8. 图片抽取超时
             health.Items.Add(Item("ImageExtractionTimeoutMs", "缩略图抽取超时 (ms)",
@@ -161,6 +165,12 @@ namespace StrmGuard.Tuning
             if (health.CacheBytes > 20L * 1024 * 1024 * 1024)
             {
                 health.Warnings.Add("cache 目录 " + (health.CacheBytes / 1024 / 1024 / 1024) + " GB，检查是否有大量预览图/转码残留");
+            }
+
+            if (monitorDelay > 60)
+            {
+                health.Warnings.Add("库监视去抖 " + monitorDelay + " 秒：strm 同步进来后要等这么久才会出现在库里，" +
+                                    "想「同步完立刻能看」可以改成 30 秒");
             }
 
             return health;

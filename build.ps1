@@ -24,11 +24,11 @@
 [CmdletBinding()]
 param(
     [string]$Configuration = 'Release',
-    [ValidateSet('both', '49', '410')]
-    [string]$Targets = 'both',
+    [ValidateSet('both', '49', '490', '410', 'all')]
+    [string]$Targets = 'all',
     [string]$EmbySdkVersion = '',
     [string]$DeployTo = '',
-    [ValidateSet('', '49', '410')]
+    [ValidateSet('', '49', '490', '410')]
     [string]$DeployFlavor = ''
 )
 
@@ -41,14 +41,17 @@ if (-not (Test-Path -LiteralPath $proj)) {
 }
 
 $version = (Select-Xml -LiteralPath $proj -XPath '//Version' | Select-Object -First 1).Node.InnerText
-if (-not $version) { $version = '0.1.4' }
+if (-not $version) { $version = '0.1.5' }
 
 $flavors = @()
-if ($Targets -eq 'both' -or $Targets -eq '49') {
-    $flavors += [pscustomobject]@{ Name = 'emby49'; Sdk = '4.9.1.90'; Label = 'Emby 4.8 / 4.9 / 4.10（netstandard2.0，最保险）' }
+if ($Targets -in 'all', 'both', '49') {
+    $flavors += [pscustomobject]@{ Name = 'emby49'; Sdk = '4.9.1.90'; Refs = ''; Label = 'Emby 4.9.1+ / 4.8.x（NuGet SDK 4.9.1.90；4.9.0.x 请用 emby490 包）' }
 }
-if ($Targets -eq 'both' -or $Targets -eq '410') {
-    $flavors += [pscustomobject]@{ Name = 'emby410'; Sdk = '4.10.0.24-beta2'; Label = 'Emby 4.10.1.0 / 4.10.2.0 / 4.10.3.0（新 OpenMediaSource 签名）' }
+if ($Targets -in 'all', '490') {
+    $flavors += [pscustomobject]@{ Name = 'emby490'; Sdk = 'local'; Refs = (Join-Path $root 'refs\emby490'); Label = 'Emby 4.9.0.x（用服务端自带程序集编译，引用版本 4.9.0.38）' }
+}
+if ($Targets -in 'all', '410') {
+    $flavors += [pscustomobject]@{ Name = 'emby410'; Sdk = '4.10.0.24-beta2'; Refs = ''; Label = 'Emby 4.10.1.0 / 4.10.2.0 / 4.10.3.0（新 OpenMediaSource 签名）' }
 }
 
 $payload = @('StrmGuard.dll', 'System.Text.Encoding.CodePages.dll')
@@ -61,8 +64,17 @@ foreach ($flavor in $flavors) {
     Write-Host "==> [$($flavor.Name)] 编译 StrmGuard $version ($Configuration, SDK $sdk)" -ForegroundColor Cyan
     Write-Host "    $($flavor.Label)" -ForegroundColor DarkGray
 
-    $buildArgs = @('build', $proj, '-c', $Configuration, '--nologo', '-v', 'm',
-        "-p:EmbySdkVersion=$sdk", '--no-incremental')
+    $buildArgs = @('build', $proj, '-c', $Configuration, '--nologo', '-v', 'm', '--no-incremental')
+    if ($flavor.Refs) {
+        if (-not (Test-Path -LiteralPath $flavor.Refs)) {
+            Write-Warning "缺少引用目录 $($flavor.Refs)，跳过 $($flavor.Name)"
+            continue
+        }
+        $buildArgs += "-p:EmbyRefsDir=$($flavor.Refs)"
+    }
+    else {
+        $buildArgs += "-p:EmbySdkVersion=$sdk"
+    }
     & dotnet @buildArgs
     if ($LASTEXITCODE -ne 0) { throw "编译失败（$($flavor.Name), exit=$LASTEXITCODE）" }
 
@@ -125,10 +137,10 @@ if ($DeployTo) {
 
 Write-Host ""
 Write-Host "选包对照：" -ForegroundColor DarkGray
-Write-Host "  Emby 4.8.x            -> emby49 包（调优里的连接数项会自动跳过）" -ForegroundColor DarkGray
-Write-Host "  Emby 4.9.x            -> emby49 包" -ForegroundColor DarkGray
-Write-Host "  Emby 4.10.1/2/3.x     -> emby410 包（老包会在加载时报 OpenMediaSource 签名不匹配）" -ForegroundColor DarkGray
+Write-Host "  Emby 4.9.0.x          -> emby490 包（引用 4.9.0.38 程序集；用 emby49 会报 Could not load MediaBrowser.Controller 4.9.1.90）" -ForegroundColor DarkGray
+Write-Host "  Emby 4.9.1.x / 4.8.x  -> emby49 包" -ForegroundColor DarkGray
+Write-Host "  Emby 4.10.1/2/3.x     -> emby410 包（用 4.9 包会在加载时报 OpenMediaSource 签名不匹配）" -ForegroundColor DarkGray
 Write-Host ""
-Write-Host "安装方式（任选其一）：" -ForegroundColor DarkGray
-Write-Host "  Docker: 解压后把 dll 放到挂载的 .../config/plugins/StrmGuard/ 再重启容器" -ForegroundColor DarkGray
-Write-Host "  Windows: 把 dll 放到 %AppData%\Emby-Server\programdata\plugins\StrmGuard\ 后重启服务" -ForegroundColor DarkGray
+Write-Host "安装方式（dll 必须平铺在 plugins 根目录，Emby 不扫子目录）：" -ForegroundColor DarkGray
+Write-Host "  Docker: 解压后把两个 dll 放到挂载的 .../config/plugins/ 目录（不要建 StrmGuard 子目录）再重启容器" -ForegroundColor DarkGray
+Write-Host "  Windows: 放到 %AppData%\Emby-Server\programdata\plugins\ 后重启服务" -ForegroundColor DarkGray

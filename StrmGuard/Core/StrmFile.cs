@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.RegularExpressions;
 
 namespace StrmGuard.Core
 {
@@ -13,6 +14,26 @@ namespace StrmGuard.Core
         {
             return !string.IsNullOrEmpty(path) &&
                    path.EndsWith(".strm", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// 文件名是否带 SxxExx 剧集标记。只用来给「放错库类型」提个醒，
+        /// 不参与任何解析——真正的命名解析交给 Emby 自己。
+        /// </summary>
+        public static bool LooksLikeEpisode(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                return false;
+            }
+
+            var name = Path.GetFileNameWithoutExtension(path);
+            if (string.IsNullOrEmpty(name))
+            {
+                return false;
+            }
+
+            return Regex.IsMatch(name, @"(^|[^A-Za-z0-9])S\d{1,2}\s*E\d{1,3}([^0-9]|$)", RegexOptions.IgnoreCase);
         }
 
         /// <summary>读取 strm 指向的目标地址；读不到返回 null。</summary>

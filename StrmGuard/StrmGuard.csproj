@@ -5,9 +5,9 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>StrmGuard</AssemblyName>
     <RootNamespace>StrmGuard</RootNamespace>
-    <AssemblyVersion>0.1.4.0</AssemblyVersion>
-    <FileVersion>0.1.4.0</FileVersion>
-    <Version>0.1.4</Version>
+    <AssemblyVersion>0.1.5.0</AssemblyVersion>
+    <FileVersion>0.1.5.0</FileVersion>
+    <Version>0.1.5</Version>
     <Company>home-lab</Company>
     <Product>STRM Guard</Product>
     <Description>Emby plugin: STRM governance, cloud-drive rate limiting, incremental library sync, metadata probe, multi-source scraping, LAN proxy and subtitle landing.</Description>
@@ -20,8 +20,31 @@
     <DefineConstants Condition="$(EmbySdkVersion.StartsWith('4.10'))">$(DefineConstants);EMBY410</DefineConstants>
   </PropertyGroup>
 
-  <ItemGroup>
+  <!-- 常规方式：从 NuGet 拉 SDK 程序集 -->
+  <ItemGroup Condition="'$(EmbyRefsDir)' == ''">
     <PackageReference Include="MediaBrowser.Server.Core" Version="$(EmbySdkVersion)" />
+  </ItemGroup>
+
+  <!-- 特殊方式：直接用服务端自带的程序集做引用（NuGet 上没有的版本，例如 4.9.0.38）
+       用法：dotnet build -p:EmbyRefsDir=C:\...\refs\emby490
+       注意：Plugin API 里程序集版本是硬绑定的，引用版本必须 <= 服务端版本，否则加载期就报
+       Could not load file or assembly 'MediaBrowser.Controller, Version=4.9.1.90'。 -->
+  <ItemGroup Condition="'$(EmbyRefsDir)' != ''">
+    <Reference Include="MediaBrowser.Common">
+      <HintPath>$(EmbyRefsDir)\MediaBrowser.Common.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="MediaBrowser.Controller">
+      <HintPath>$(EmbyRefsDir)\MediaBrowser.Controller.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="MediaBrowser.Model">
+      <HintPath>$(EmbyRefsDir)\MediaBrowser.Model.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- GBK/GB18030 字幕转码需要；编译期引用，运行时优先用 Emby 自带的同名程序集 -->
     <PackageReference Include="System.Text.Encoding.CodePages" Version="6.0.0" GeneratePathProperty="true" />
     <PackageReference Include="System.Memory" Version="4.6.3" ExcludeAssets="runtime" />

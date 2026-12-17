@@ -1,17 +1,43 @@
 # STRM Guard — Emby Server 插件
 
 > 一个面向 **.strm 资源 / 网盘风控 / 入库 / 刮削 / 字幕 / 多版本 / 局域网代理 / 服务端调优** 的 Emby 插件。
-> 版本 0.1.4 ｜ 目标框架 netstandard2.0 ｜ 一套源码双目标编译
+> 版本 0.1.5 ｜ 目标框架 netstandard2.0 ｜ 一套源码三目标编译
 >
 > | 你的 Emby 版本 | 装哪个包 | 说明 |
 > |---|---|---|
-> | 4.10.1.0 / 4.10.2.0 / 4.10.3.0 | `StrmGuard-0.1.4-emby410.zip` | 按 4.10 SDK 编译，`OpenMediaSource` 带 `consumerId` 参数 |
-> | 4.9.x | `StrmGuard-0.1.4-emby49.zip` 或 emby410 包 | 两个包都能加载；4.10 包多一个未被调用的重载 |
-> | 4.8.x | `StrmGuard-0.1.4-emby49.zip` | 能加载，但服务端体检里的连接数项会自动跳过 |
+> | 4.10.1.0 / 4.10.2.0 / 4.10.3.0 | `StrmGuard-0.1.5-emby410.zip` | 按 4.10 SDK 编译，`OpenMediaSource` 带 `consumerId` 参数 |
+> | 4.9.1.x | `StrmGuard-0.1.5-emby49.zip` | 按 NuGet SDK 4.9.1.90 编译 |
+> | **4.9.0.x（含 4.9.0.38、xiaoya 版）** | **`StrmGuard-0.1.5-emby490.zip`** | 用服务端自带 4.9.0.38 程序集编译；装 emby49 会报 `Could not load MediaBrowser.Controller, Version=4.9.1.90` |
+> | 4.8.x | `StrmGuard-0.1.5-emby49.zip` | 能加载，但服务端体检里的连接数项会自动跳过 |
+>
+> 三包内容完全一致，区别只在引用的 Emby 程序集版本。**插件必须平铺在 `plugins/` 根目录，Emby 不扫子目录。**
 
 ---
 
 ## 更新记录
+
+### 0.1.5
+
+主题：**真机四版本实测，把"装不上 / 写了没生效 / 入了不显示"这三个坑堵死。**
+
+实机环境：4.9.0.38（xiaoya 版，38 个库）+ 4.10.1.0 + 4.10.2.0 + 4.10.3.0，同机 Docker 部署，逐台装包、建库、跑 REST 验收。
+
+- **新增 `emby490` 包**：插件引用的 Emby 程序集版本必须 **≤ 服务端版本**。NuGet 上没有 4.9.0.38 的 SDK 包，
+  因此改用服务端自带的 4 个 dll（`MediaBrowser.Common/Controller/Model` + `Emby.Server.Implementations`，版本 4.9.0.38）编译。
+  用 emby49 包装到 4.9.0.38 会直接 `LoaderException: Could not load ... 4.9.1.90`，插件根本不加载
+- **安装说明纠正**：插件 dll **必须平铺在 `plugins/` 根目录**。放在 `plugins/StrmGuard/` 里 Emby 完全不加载，
+  日志里连一行记录都没有（不是报错，是静默忽略），这是最难自查的一种失败
+- **4.9.0.x 的多版本开关反向兼容**：4.9.0.38 的 `LibraryOptions` 里没有 `EnableMultiVersionByMetadata`，
+  只有语义相反的 `DisableMultiVersionItems`。现在按"有 Enable 写 Enable，没有就写 `DisableMultiVersionItems=!value`"处理，
+  并在返回里注明走了哪条路；实测 4.9.0.38 一键开多版本合并成功
+- **"写了没生效"全部改成报错**：批量改库设置里，实时监控 / 本地元数据 / 多版本 / 元数据语言 / 字幕语言 / TMDb 抓取器
+  任一项写不进去，都会进 `errors[]` 返回，不再静默跳过
+- **库监视去抖纳入体检**：`LibraryMonitorDelaySeconds` 决定"上报文件变更 → Emby 真建条目"的延迟。
+  实测 4.10 默认 90 秒、4.9 机上实际是 300 秒；改 30 秒后 strm 入库基本"同步完就能看到"。
+  体检里超过 60 秒会给警告，一键应用写 30 秒（设 0 或 3~5 秒反而会让批量同步连触发几十次扫描）
+- **SxxExx 命名提醒**：扫到 `SxxExx` 命名的 strm 时日志会提示"确认落在电视节目类型的库里"。
+  实测把剧集 strm 放进**电影**库，Emby 会解析成一个叫 `Season 01` 的 Movie 条目，不会变成剧集
+- 状态库落盘位置明确为 `plugins/StrmGuard/state.xml`（与装包目录同名，别整目录删）
 
 ### 0.1.4
 
@@ -119,15 +145,37 @@
 
 ## 3. 安装
 
-产物只有两个 dll + 一个版本指纹文件，**不需要任何子目录**（配置页是内嵌资源）：
+产物只有两个 dll + 一个版本指纹文件，**必须平铺在 `plugins/` 根目录，不要建子目录**（配置页是内嵌资源）：
 
 ```
-StrmGuard.dll
-System.Text.Encoding.CodePages.dll   ← GBK/GB18030 字幕转码用，缺了中文老字幕会乱码
-build-info.txt                       ← 记录自己是 emby49 还是 emby410、用的哪个 SDK、编译时间
+plugins/StrmGuard.dll                  ← 直接放这里
+plugins/System.Text.Encoding.CodePages.dll   ← GBK/GB18030 字幕转码用，缺了中文老字幕会乱码
+plugins/build-info.txt                 ← 记录自己是 emby49 / emby490 / emby410、用的哪个 SDK、编译时间
 ```
 
-**先确定装哪个包**：Emby 4.10.1/2/3 → `StrmGuard-0.1.4-emby410`；4.9 及以下 → `StrmGuard-0.1.4-emby49`。
+> **实测**：放到 `plugins/StrmGuard/StrmGuard.dll` 时 Emby 完全不会加载，日志里没有报错也没有加载记录，
+> 插件列表里什么都不显示。这属于"静默忽略"，排查时第一步就查这个。
+
+**先确定装哪个包**：
+
+| Emby 版本 | 包名 |
+|---|---|
+| 4.10.1.0 / 4.10.2.0 / 4.10.3.0 | `StrmGuard-0.1.5-emby410` |
+| 4.9.1.x | `StrmGuard-0.1.5-emby49` |
+| **4.9.0.x（4.9.0.38、xiaoya 改版等）** | **`StrmGuard-0.1.5-emby490`** |
+| 4.8.x | `StrmGuard-0.1.5-emby49` |
+
+判断方法：后台 → 右上角齿轮 → 关于，或直接看 `GET /System/Info` 的 `Version`。
+
+### 3.0 插件的数据落在哪
+
+| 内容 | 位置 | 说明 |
+|---|---|---|
+| 配置 | `plugins/configurations/<长串 id>` | Emby 自己管理的 XML，不要手改 |
+| strm 状态库 | `plugins/StrmGuard/state.xml` | 入库比对用的 mtime/size/target 缓存，删了只会导致下一次全量重扫 |
+| 旁车 mediainfo | 与 strm 同目录的 `<名>-mediainfo.xml` | 可选，关掉就不生成 |
+
+`plugins/StrmGuard/` 只是**数据目录**，和"插件 dll 不能放子目录"不冲突——dll 在根，数据在同名子目录，这是 Emby 的约定。
 
 ### 3.1 Windows（Emby Server 官方安装版）
 
@@ -137,25 +185,36 @@ Stop-Service -Name EmbyServer -ErrorAction SilentlyContinue
 
 # 2) 复制 dll 到插件目录（按自己的 Emby 版本选目录）
 $dst  = Join-Path $env:APPDATA 'Emby-Server\programdata\plugins'
-$pkg  = '.\dist\StrmGuard-0.1.4-emby410'    # 4.9 及以下改成 -emby49
+$pkg  = '.\dist\StrmGuard-0.1.5-emby410'    # 4.9.0.x 改 -emby490，4.9.1/4.8 改 -emby49
 Copy-Item "$pkg\*.dll" $dst -Force
 
 # 3) 起服务
 Start-Service -Name EmbyServer
-Get-ChildItem $dst -Filter 'StrmGuard*'    # 确认落地
+Get-ChildItem $dst -Filter 'StrmGuard*'    # 确认直接在 plugins 根，不在子目录里
 ```
 
 ### 3.2 Docker（linuxserver/emby 或官方镜像）
 
 ```bash
-pkg=dist/StrmGuard-0.1.4-emby410          # 4.9 及以下改成 -emby49
+pkg=dist/StrmGuard-0.1.5-emby410          # 4.9.0.x 改 emby490，4.9.1/4.8 改 emby49
 docker cp $pkg/StrmGuard.dll emby:/config/plugins/
 docker cp $pkg/System.Text.Encoding.CodePages.dll emby:/config/plugins/
 docker restart emby
-docker logs --tail 80 emby | grep -i strmguard    # 无异常即可
+docker logs --tail 80 emby | grep -i strmguard    # 应看到 Loading StrmGuard, Version=0.1.5.0
 ```
 
 > 用 `docker compose` 的，等价做法是把两个 dll 放进宿主机映射到 `/config/plugins` 的目录，然后 `docker compose restart emby`。
+>
+> **`docker cp` 可能失效**：部分改版镜像（如 xiaoya 4.9）的 `programdata` 指向 `/volume_cfg/config` 这类非标准路径，
+> `docker cp` 会报 `Could not find the file .../StrmGuard`。改用标准输入灌进去：
+>
+> ```bash
+> docker exec -i emby sh -c 'cat > /volume_cfg/config/plugins/StrmGuard.dll' < dist/StrmGuard-0.1.5-emby490/StrmGuard.dll
+> docker exec -i emby sh -c 'cat > /volume_cfg/config/plugins/System.Text.Encoding.CodePages.dll' < dist/StrmGuard-0.1.5-emby490/System.Text.Encoding.CodePages.dll
+> ```
+>
+> 路径不确定时先 `docker inspect emby --format '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{"\n"}}{{end}}'`，
+> 再看 `docker exec emby sh -c 'ls /config /volume_cfg/config 2>/dev/null'` 哪个里面有 `plugins` 和 `library.db`。
 
 ### 3.3 群晖 / 威联通（套件版）
 
@@ -229,6 +288,17 @@ OpenSubtitles 需要账号（`用户名` + `密码`）+ API Key。填完跑 `Str
 | `QueueFullLibraryScan` | 关 | 上报后额外排一次全库扫描，兜底但违背初衷，一般别开 |
 | `DeleteMissingItems` | 关 | strm 文件消失时从库中删除条目（只删库记录，不删文件） |
 | `ValidateStrmTargets` | 关 | 对目标地址探活；开了会额外产生请求，建议低峰期手动跑 |
+
+**入库"多久能看到"由 Emby 自己的 `LibraryMonitorDelaySeconds` 决定**，不是插件的字段：
+
+| 你的值 | 实际观感 | 说明 |
+|---|---|---|
+| 300 秒（4.9 常见，xiaoya 版实测如此） | 同步完 5 分钟才出现在库 | 太慢，一条一条补剧会以为插件没干活 |
+| 90 秒（4.10 默认） | 一分半 | 能忍，但批量同步后仍要等 |
+| **30 秒（推荐）** | 基本同步完就能看到 | 体检里的"库监视去抖"项，一键应用即可 |
+| 0 / 3~5 秒 | 反而更慢 | 批量同步时每秒触发扫描，库 DB 被锁，扫描互相排队 |
+
+改法：`POST /StrmGuard/Server/Apply`（只改安全项，含这一项），或后台插件页 → 服务端体检 → 一键应用。
 
 ### 5.4 网盘风控（重点，见 §6）
 

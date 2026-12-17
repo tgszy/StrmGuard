@@ -70,7 +70,9 @@ namespace StrmGuard.Tuning
                     writable,
                     realtime = ReadBool(options, "EnableRealtimeMonitor"),
                     saveLocalMetadata = ReadBool(options, "SaveLocalMetadata"),
-                    multiVersionByMetadata = ReadBool(options, "EnableMultiVersionByMetadata"),
+                    // 4.10 有 EnableMultiVersionByMetadata / ByFiles；
+                    // 4.9.0.38 只有反向的 DisableMultiVersionItems（false = 允许合并）
+                    multiVersionByMetadata = ReadMultiVersion(options),
                     multiVersionByFiles = ReadBool(options, "EnableMultiVersionByFiles"),
                     subtitleLanguages = string.Join(",", ReadStrings(options, "SubtitleDownloadLanguages") ?? new string[0]),
                     preferredMetadataLanguage = ReadString(options, "PreferredMetadataLanguage"),
@@ -177,36 +179,68 @@ namespace StrmGuard.Tuning
 
                 var touched = new List<string>();
 
-                if (patch.RealtimeMonitor.HasValue &&
-                    SetBool(options, "EnableRealtimeMonitor", patch.RealtimeMonitor.Value))
+                if (patch.RealtimeMonitor.HasValue)
                 {
-                    touched.Add("实时监控=" + (patch.RealtimeMonitor.Value ? "开" : "关"));
+                    if (SetBool(options, "EnableRealtimeMonitor", patch.RealtimeMonitor.Value))
+                    {
+                        touched.Add("实时监控=" + (patch.RealtimeMonitor.Value ? "开" : "关"));
+                    }
+                    else
+                    {
+                        errors.Add(label + "：该版本没有 EnableRealtimeMonitor，实时监控未改");
+                    }
                 }
 
-                if (patch.SaveLocalMetadata.HasValue &&
-                    SetBool(options, "SaveLocalMetadata", patch.SaveLocalMetadata.Value))
+                if (patch.SaveLocalMetadata.HasValue)
                 {
-                    touched.Add("保存本地元数据=" + (patch.SaveLocalMetadata.Value ? "开" : "关"));
+                    if (SetBool(options, "SaveLocalMetadata", patch.SaveLocalMetadata.Value))
+                    {
+                        touched.Add("保存本地元数据=" + (patch.SaveLocalMetadata.Value ? "开" : "关"));
+                    }
+                    else
+                    {
+                        errors.Add(label + "：该版本没有 SaveLocalMetadata，未改");
+                    }
                 }
 
-                if (patch.MultiVersionByMetadata.HasValue &&
-                    SetBool(options, "EnableMultiVersionByMetadata", patch.MultiVersionByMetadata.Value))
+                if (patch.MultiVersionByMetadata.HasValue)
                 {
-                    touched.Add("按元数据合并多版本=" + (patch.MultiVersionByMetadata.Value ? "开" : "关"));
+                    string how;
+                    if (SetMultiVersion(options, patch.MultiVersionByMetadata.Value, out how))
+                    {
+                        touched.Add("按元数据合并多版本=" + (patch.MultiVersionByMetadata.Value ? "开" : "关") + how);
+                    }
+                    else
+                    {
+                        errors.Add(label + "：该版本两个多版本开关都写不进去（缺 EnableMultiVersionByMetadata / DisableMultiVersionItems）");
+                    }
                 }
 
-                if (!string.IsNullOrWhiteSpace(patch.PreferredMetadataLanguage) &&
-                    SetString(options, "PreferredMetadataLanguage", patch.PreferredMetadataLanguage.Trim()))
+                if (!string.IsNullOrWhiteSpace(patch.PreferredMetadataLanguage))
                 {
-                    touched.Add("元数据语言=" + patch.PreferredMetadataLanguage.Trim());
+                    if (SetString(options, "PreferredMetadataLanguage", patch.PreferredMetadataLanguage.Trim()))
+                    {
+                        touched.Add("元数据语言=" + patch.PreferredMetadataLanguage.Trim());
+                    }
+                    else
+                    {
+                        errors.Add(label + "：该版本没有 PreferredMetadataLanguage，未改");
+                    }
                 }
 
                 if (!string.IsNullOrWhiteSpace(patch.SubtitleLanguages))
                 {
                     var langs = NormalizeLanguages(patch.SubtitleLanguages);
-                    if (langs.Length > 0 && SetStrings(options, "SubtitleDownloadLanguages", langs))
+                    if (langs.Length > 0)
                     {
-                        touched.Add("字幕下载语言=" + string.Join(",", langs));
+                        if (SetStrings(options, "SubtitleDownloadLanguages", langs))
+                        {
+                            touched.Add("字幕下载语言=" + string.Join(",", langs));
+                        }
+                        else
+                        {
+                            errors.Add(label + "：该版本没有 SubtitleDownloadLanguages，字幕语言未改");
+                        }
                     }
                 }
 
@@ -216,6 +250,10 @@ namespace StrmGuard.Tuning
                     if (picked)
                     {
                         touched.Add(patch.EnableTmdb.Value ? "元数据/图片抓取=TMDb 优先" : "已移除 TMDb 抓取");
+                    }
+                    else
+                    {
+                        errors.Add(label + "：TypeOptions 读不到或不可写，TMDb 抓取器未改");
                     }
                 }
 
@@ -387,6 +425,45 @@ namespace StrmGuard.Tuning
         }
 
         // ─────────────────────── 反射读写小工具 ───────────────────────
+
+        private static bool HasProp(object target, string name)
+        {
+            return target != null && !string.IsNullOrEmpty(name) && target.GetType().GetProperty(name) != null;
+        }
+
+        /// <summary>读「按元数据合并多版本」：新版本看 EnableMultiVersionByMetadata，老版本看反向的 DisableMultiVersionItems。</summary>
+        private static bool ReadMultiVersion(object options)
+        {
+            if (HasProp(options, "EnableMultiVersionByMetadata"))
+            {
+                return ReadBool(options, "EnableMultiVersionByMetadata");
+            }
+
+            if (HasProp(options, "DisableMultiVersionItems"))
+            {
+                return !ReadBool(options, "DisableMultiVersionItems");
+            }
+
+            return false;
+        }
+
+        /// <summary>写「按元数据合并多版本」，老版本自动换算成 DisableMultiVersionItems 的反向值。</summary>
+        private static bool SetMultiVersion(object options, bool value, out string how)
+        {
+            how = "";
+            if (SetBool(options, "EnableMultiVersionByMetadata", value))
+            {
+                return true;
+            }
+
+            if (SetBool(options, "DisableMultiVersionItems", !value))
+            {
+                how = "（老版本：写 DisableMultiVersionItems=" + (!value ? "true" : "false") + "）";
+                return true;
+            }
+
+            return false;
+        }
 
         private static Exception Unwrap(Exception ex)
         {
