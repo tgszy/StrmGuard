@@ -82,6 +82,12 @@ namespace StrmGuard.Core
 
         private readonly string _filePath;
 
+        /// <summary>有未落盘的改动。</summary>
+        private bool _dirty;
+
+        /// <summary>上次成功写盘的时间（UTC ticks），用于节流。</summary>
+        private long _lastSaveTicks;
+
         public StrmStateStore(string filePath)
         {
             _filePath = filePath;
@@ -201,46 +207,105 @@ namespace StrmGuard.Core
             }
         }
 
-        public void Save()
+        /// <summary>只标脏，不落盘。0.1.28：刮削循环里不再逐条全量写盘。</summary>
+        public void MarkDirty()
         {
             lock (_sync)
             {
-                // 0.1.19 修正：过去只有「新增/删除记录」才会把内核标脏，
-                // 于是命中已存在记录再改字段（LastScrapeUtcTicks / LastError）后调 Save() 会静默不落盘，
-                // 表现为刮削完的条目下轮还在待刮削列表里、一直重复消耗 TMDB 配额。
-                // 这里改成调用即落盘：Save() 只在真正要持久化时被调用，多写一次远好过丢状态。
-                if (string.IsNullOrEmpty(_filePath))
+                _dirty = true;
+            }
+        }
+
+        /// <summary>
+        /// 按最小间隔落盘：有脏标记且距上次写盘超过 minIntervalMs 才真正写。
+        /// 循环里每处理一条调一次，把「N 次全量序列化」压成「每 N 秒一次」。
+        /// </summary>
+        public void SaveIfDue(int minIntervalMs)
+        {
+            var now = DateTime.UtcNow.Ticks;
+            lock (_sync)
+            {
+                if (!_dirty || string.IsNullOrEmpty(_filePath))
                 {
                     return;
                 }
 
-                try
+                if (_lastSaveTicks > 0 &&
+                    (now - _lastSaveTicks) / TimeSpan.TicksPerMillisecond < Math.Max(1000, minIntervalMs))
                 {
-                    var dir = Path.GetDirectoryName(_filePath);
-                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                    return;
+                }
+            }
+
+            Save();
+        }
+
+        /// <summary>
+        /// 落盘。0.1.28 改了两件事：
+        ///   1) 先在锁内拍快照，序列化和写文件都在锁外做 —— 以前持锁做磁盘 IO，
+        ///      状态库上万条时 /StrmGuard/Status 会被卡住；
+        ///   2) 写临时文件后走 File.Replace 原子替换，不再「先删后改名」（那两个动作之间掉电就丢库）。
+        /// </summary>
+        public void Save()
+        {
+            if (string.IsNullOrEmpty(_filePath))
+            {
+                return;
+            }
+
+            List<StrmRecord> snapshot;
+            lock (_sync)
+            {
+                snapshot = _map.Values.ToList();
+            }
+
+            try
+            {
+                var dir = Path.GetDirectoryName(_filePath);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                var file = new StrmStateFile { Items = snapshot };
+                var serializer = new XmlSerializer(typeof(StrmStateFile));
+                var temp = _filePath + ".tmp";
+
+                using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    serializer.Serialize(stream, file);
+                }
+
+                if (File.Exists(_filePath))
+                {
+                    try
                     {
-                        Directory.CreateDirectory(dir);
+                        File.Replace(temp, _filePath, null, true);
                     }
-
-                    var file = new StrmStateFile { Items = _map.Values.ToList() };
-                    var serializer = new XmlSerializer(typeof(StrmStateFile));
-                    var temp = _filePath + ".tmp";
-
-                    using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+                    catch (Exception)
                     {
-                        serializer.Serialize(stream, file);
-                    }
-
-                    if (File.Exists(_filePath))
-                    {
+                        // 某些网络文件系统不支持 Replace，退回删+改名
                         File.Delete(_filePath);
+                        File.Move(temp, _filePath);
                     }
-
+                }
+                else
+                {
                     File.Move(temp, _filePath);
                 }
-                catch (Exception)
+
+                lock (_sync)
                 {
-                    // 保存失败下一轮再试
+                    _dirty = false;
+                    _lastSaveTicks = DateTime.UtcNow.Ticks;
+                }
+            }
+            catch (Exception)
+            {
+                // 保存失败保持脏标记，下一轮再试（SaveIfDue 会重试）
+                lock (_sync)
+                {
+                    _dirty = true;
                 }
             }
         }

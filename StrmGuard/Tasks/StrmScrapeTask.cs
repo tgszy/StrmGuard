@@ -208,7 +208,7 @@ namespace StrmGuard.Tasks
             {
                 // 剧集文件（SxxExx / 第N集 / Season 目录）不归「电影」这条路管：
                 // 否则会把每集当电影去查 TMDB，还往剧集目录里写 movie 版 .nfo，污染剧集元数据。
-                if (LooksLikeEpisode(candidate.Path))
+                if (LooksLikeEpisode(candidate))
                 {
                     episodeSkip++;
                     continue;
@@ -287,7 +287,7 @@ namespace StrmGuard.Tasks
                     if (ok)
                     {
                         record.LastScrapeUtcTicks = StrmRecord.Now;
-                        stateStore.Save();
+                        stateStore.MarkDirty();
 
                         await NotifyEmbyAsync(item, cfg, cancellationToken).ConfigureAwait(false);
                         _logger.Info("STRM Guard: 刮削完成 {0}", item.Path);
@@ -299,7 +299,7 @@ namespace StrmGuard.Tasks
                         // 每轮都会重新进队列，白烧配额（实测 193 条动漫单集一直重复请求）。
                         record.LastError = "TMDB 未匹配";
                         record.LastScrapeUtcTicks = StrmRecord.Now;
-                        stateStore.Save();
+                        stateStore.MarkDirty();
                     }
                 }
                 catch (RiskControlException ex)
@@ -314,11 +314,14 @@ namespace StrmGuard.Tasks
                 catch (Exception ex)
                 {
                     record.LastError = ex.Message;
-                    stateStore.Save();
+                    stateStore.MarkDirty();
                     _logger.Warn("STRM Guard: 刮削失败 {0} - {1}", item.Path, ex.Message);
                 }
 
                 done++;
+                // 每处理一条只检查「该不该落盘」，真正写盘最多 20 秒一次；
+                // 循环结束后还会无条件存一次，保证最后几条不丢。
+                stateStore.SaveIfDue(20000);
                 progress.Report(100.0 * done / items.Count);
                 await Task.Delay(intervalMs, cancellationToken).ConfigureAwait(false);
             }
@@ -579,8 +582,9 @@ namespace StrmGuard.Tasks
                     _logger.Warn("STRM Guard: 剧集刮削失败 {0} - {1}", series.Path, ex.Message);
                 }
 
-                stateStore.Save();
+                stateStore.MarkDirty();
                 done++;
+                stateStore.SaveIfDue(20000);
                 progress.Report(100.0 * done / batch.Count);
                 await Task.Delay(intervalMs, cancellationToken).ConfigureAwait(false);
             }
@@ -751,7 +755,48 @@ namespace StrmGuard.Tasks
         /// 常见脏尾巴（结尾年份、开头单字母前缀、尾部补充括号）都做降级。最多 5 次搜索。
         /// </summary>
         /// <summary>是不是剧集文件（按文件名 SxxExx / 第N集 / 路径里有 Season/ 判定）。</summary>
-        private static bool LooksLikeEpisode(string path)
+        /// <summary>
+        /// 0.1.28：先用 Emby 自己的条目类型判断（Episode / Season 下的条目 / 直接挂在 Series 下），
+        /// 类型认不出来才退回文件名正则。
+        /// 旧版只认 SxxExx / 第N集 / Season 目录，动漫的「[组] 名字 - 12」一个都不命中，
+        /// 于是被当电影刮，还把 movie 版 nfo 写进剧集目录（0.1.23 清掉的那 373 个文件就是这么来的）。
+        /// </summary>
+        private static bool LooksLikeEpisode(MediaBrowser.Controller.Entities.BaseItem item)
+        {
+            if (item == null)
+            {
+                return false;
+            }
+
+            var typeName = item.GetType().Name;
+            if (string.Equals(typeName, "Episode", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            try
+            {
+                var parent = item.GetParent();
+                if (parent != null)
+                {
+                    var parentType = parent.GetType().Name;
+                    if (string.Equals(parentType, "Season", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(parentType, "Series", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // GetParent 在极少数残缺条目上会抛，忽略后走文件名兜底
+            }
+
+            return LooksLikeEpisodeByPath(item.Path);
+        }
+
+        /// <summary>兜底：文件名里有 SxxExx / 第N集，或者路径里有 Season 目录。</summary>
+        private static bool LooksLikeEpisodeByPath(string path)
         {
             if (string.IsNullOrWhiteSpace(path)) { return false; }
             var name = Path.GetFileName(path);

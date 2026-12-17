@@ -1120,6 +1120,20 @@ namespace StrmGuard.Api
         public object Get(PreviewStrmGuardSortName request)
         {
             var cfg = Plugin.Settings;
+            if (!cfg.EnablePinyinSort)
+            {
+                return new
+                {
+                    ok = false,
+                    total = 0,
+                    pending = 0,
+                    keptCustom = 0,
+                    noLetter = 0,
+                    sample = new List<object>(),
+                    message = "拼音首字母排序未启用：去「实验性功能」页打开开关、保存后再试"
+                };
+            }
+
             var rows = new List<object>();
             var total = 0;
             var pending = 0;
@@ -1180,6 +1194,19 @@ namespace StrmGuard.Api
         public object Post(ApplyStrmGuardSortName request)
         {
             var cfg = Plugin.Settings;
+            if (!cfg.EnablePinyinSort)
+            {
+                return new
+                {
+                    ok = false,
+                    changed = 0,
+                    keptCustom = 0,
+                    failed = 0,
+                    sample = new List<string>(),
+                    message = "拼音首字母排序未启用：去「实验性功能」页打开开关、保存后再试"
+                };
+            }
+
             var changed = 0;
             var kept = 0;
             var failed = 0;
@@ -1345,7 +1372,6 @@ namespace StrmGuard.Api
 
         public object Get(GetStrmGuardMissingEpisodes request)
         {
-            var cfg = Plugin.Settings;
             var scopePaths = MissingScopePaths(request == null ? null : request.LibraryIds);
 
             var seriesQuery = _libraryManager.GetItemList(new InternalItemsQuery
@@ -1354,11 +1380,65 @@ namespace StrmGuard.Api
                 Recursive = true
             });
 
-            var seriesList = seriesQuery == null ? new List<BaseItem>() : seriesQuery.ToList();
-
-            var inScope = seriesList
+            var inScope = (seriesQuery == null ? new List<BaseItem>() : seriesQuery.ToList())
                 .Where(s => s != null && (scopePaths.Length == 0 || LibraryScope.InScope(s.Path, scopePaths)))
                 .ToList();
+
+            if (inScope.Count == 0)
+            {
+                return new
+                {
+                    ok = true,
+                    series = 0,
+                    withMissing = 0,
+                    totalMissing = 0,
+                    rows = new List<object>(),
+                    message = "范围内没有剧集条目"
+                };
+            }
+
+            // 0.1.28：一次查询拿到范围内所有分集，再按剧集分组。
+            // 旧版是「每部剧查一次」（N+1），几百部剧时这个同步接口要跑几十秒，容易被客户端超时掐断。
+            var bySeries = new Dictionary<long, List<BaseItem>>();
+            try
+            {
+                var allEpisodes = _libraryManager.GetItemList(new InternalItemsQuery
+                {
+                    IncludeItemTypes = new[] { "Episode" },
+                    Recursive = true,
+                    ParentIds = inScope.Select(s => s.InternalId).ToArray()
+                });
+
+                if (allEpisodes != null)
+                {
+                    foreach (var ep in allEpisodes)
+                    {
+                        if (ep == null)
+                        {
+                            continue;
+                        }
+
+                        var key = SeriesKeyOf(ep);
+                        if (key == 0)
+                        {
+                            continue;
+                        }
+
+                        List<BaseItem> bucket;
+                        if (!bySeries.TryGetValue(key, out bucket))
+                        {
+                            bucket = new List<BaseItem>();
+                            bySeries[key] = bucket;
+                        }
+
+                        bucket.Add(ep);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn("STRM Guard: 读取分集失败 - {0}", ex.Message);
+            }
 
             var rows = new List<KeyValuePair<int, object>>();
             var totalMissing = 0;
@@ -1366,23 +1446,7 @@ namespace StrmGuard.Api
             foreach (var series in inScope)
             {
                 List<BaseItem> episodes;
-                try
-                {
-                    var epsQuery = _libraryManager.GetItemList(new InternalItemsQuery
-                    {
-                        IncludeItemTypes = new[] { "Episode" },
-                        Recursive = true,
-                        ParentIds = new[] { series.InternalId }
-                    });
-
-                    episodes = epsQuery == null ? new List<BaseItem>() : epsQuery.ToList();
-                }
-                catch (Exception)
-                {
-                    continue;
-                }
-
-                if (episodes.Count == 0)
+                if (!bySeries.TryGetValue(series.InternalId, out episodes) || episodes.Count == 0)
                 {
                     continue;
                 }
@@ -1398,8 +1462,17 @@ namespace StrmGuard.Api
                         continue;
                     }
 
+                    // 只算「已入库最小集号 ~ 最大集号」之间的空洞。
+                    // 旧版从第 1 集开始数，第二季从第 12 集起步的番会被判成「缺 1-11 集」。
+                    var first = numbers[0];
+                    var last = numbers[numbers.Count - 1];
+                    if (last - first + 1 <= numbers.Count)
+                    {
+                        continue;
+                    }
+
                     var have = new HashSet<int>(numbers);
-                    var missing = Enumerable.Range(1, numbers.Max()).Where(n => !have.Contains(n)).ToList();
+                    var missing = Enumerable.Range(first, last - first + 1).Where(n => !have.Contains(n)).ToList();
                     if (missing.Count == 0)
                     {
                         continue;
@@ -1407,7 +1480,7 @@ namespace StrmGuard.Api
 
                     gapCount += missing.Count;
                     var preview = string.Join(",", missing.Take(12)) + (missing.Count > 12 ? "…" : string.Empty);
-                    gaps.Add("第" + group.Key + "季缺 " + preview);
+                    gaps.Add("第" + group.Key + "季 " + first + "-" + last + " 之间缺 " + preview);
                 }
 
                 if (gapCount == 0)
@@ -1438,8 +1511,39 @@ namespace StrmGuard.Api
                 rows = ordered,
                 message = rows.Count == 0
                     ? "范围内没有发现集号断档"
-                    : rows.Count + " 部剧存在集号断档，共缺 " + totalMissing + " 集（只统计已入库集号之间的空档）"
+                    : rows.Count + " 部剧存在集号断档，共缺 " + totalMissing +
+                      " 集（只统计已入库最小集号到最大集号之间的空档）"
             };
+        }
+
+        /// <summary>分集 → 所属剧集的内部 id。优先 Episode.SeriesId，取不到再从父级往上找 Series。</summary>
+        private static long SeriesKeyOf(BaseItem episode)
+        {
+            var tv = episode as MediaBrowser.Controller.Entities.TV.Episode;
+            if (tv != null && tv.SeriesId != 0)
+            {
+                return tv.SeriesId;
+            }
+
+            try
+            {
+                var parent = episode.GetParent();
+                while (parent != null)
+                {
+                    if (string.Equals(parent.GetType().Name, "Series", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return parent.InternalId;
+                    }
+
+                    parent = parent.GetParent();
+                }
+            }
+            catch (Exception)
+            {
+                // 目录层级残缺时找不到剧集，按「归不上」处理
+            }
+
+            return 0;
         }
 
         public object Post(FillStrmGuardMissingEpisodes request)

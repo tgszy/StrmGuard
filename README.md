@@ -413,15 +413,10 @@
 | 播放源接管 | `EnableSourceOverride` | 关（beta） | 把 strm 目标直接当 HTTP 媒体源交给播放器 | 见 §9 风险说明 |
 | **服务端体检** | `EnableMaintenance` | 开 | 检查连接数/DB 缓存/内存，一键应用安全值，可强回收内存 | 体检报告 + Emby 配置调优 |
 | **多源刮削聚合** | `EnableDouban` / `EnableOmdb` / `EnableFanart` | 关 | TMDB 打底，豆瓣补中文评分与简介，OMDb 补 IMDb 评分与分级，Fanart.tv 补 clearlogo | NFO 里多源 `<ratings>` + `clearlogo.png` |
-| **出站代理（含接管内置抓取器）** | `OutboundProxyEnabled` + `OutboundProxyMode` | 关 / `whitelist` | 只代理出站请求：插件自己的刮削 + Emby 内置 13 个抓取器的 `HttpClient` 一起接管，播放链路完全不经过插件 | 代理下 Emby 原生 TMDb 刮削也能拿到海报/简介 |
+| **局域网代理** | `EnableLanProxy` | 关 | 播放路径换成插件的签名地址，播放瞬间重读 strm 再 302 | 直链过期不用重扫库 |
 | 网盘闸门 | 恒开 | 开 | 所有外发请求统一走限速 + 并发 + 熔断 | `/StrmGuard/Status` 可查 |
 | **媒体库范围** | `LibraryScopeIds` | 空（= 全部库） | 勾选库范围，所有任务只处理范围内的文件 | 配置页可多选/全选/清空并应用 |
 | **批量改库设置** | 走接口，不占开关 | — | 多选库后一键开实时监控 / TMDb / 原生多版本合并 / 字幕语言 | 写回 `LibraryOptions` |
-| **账号池轮询**（0.1.19） | `TmdbKeyPoolEnabled` / `FanartKeyPoolEnabled` / `OmdbKeyPoolEnabled` / `OpenSubtitlesKeyPoolEnabled` + 对应 `*ApiKeys` | 关 | TMDB / Fanart / OMDb / OpenSubtitles 各挂一串备用 Key，失败自动跳下一个，用来扩配额 | 配额不够时不用换号重配 |
-| **剧集刮削 + 刮削范围**（0.1.20 / 0.1.23） | `EnableScrape` + `ScrapeSeriesPerRun` + `ScrapeSeriesScopes` | 关 / 60 / 空 | 剧集写 `tvshow.nfo`；范围勾「无图/无缩略图/无简介/无中文简介/默认集标题」，勾什么补什么 | `tvshow.nfo`、`poster.jpg` |
-| **豆瓣本地缓存**（0.1.24） | `EnableDouban` | 关 | rexxar 接口拿中文简介/评分，结果落 `data/StrmGuard/douban/` 缓存 7 天 | 同片不再重复请求豆瓣 |
-| **拼音首字母排序**（0.1.25） | `EnablePinyinSort` / `PinyinSortOverwrite` | 关 | GB2312 区位码反推首字母写 `SortName`，客户端按 A/B/C… 排中文片名 | 实测 296 条，失败 0 |
-| **查看缺少的集**（0.1.25/0.1.27） | 走接口 | — | 按已入库季集号找 1…最大集号之间的空档，结果可勾选后只补选中的剧 | 断档清单 + 重置这些剧的刮削标记 |
 
 八个定时任务的 Key 与周期（Emby 后台任务里能看到，分类名 `STRM Guard`）：
 
@@ -455,10 +450,10 @@ plugins/build-info.txt                 ← 记录自己是 emby49 / emby490 / em
 
 | Emby 版本 | 包名 |
 |---|---|
-| 4.10.1.0 / 4.10.2.0 / 4.10.3.0 | `StrmGuard-0.1.27-emby410` |
-| 4.9.1.x | `StrmGuard-0.1.27-emby49` |
-| **4.9.0.x（4.9.0.38、xiaoya 改版等）** | **`StrmGuard-0.1.27-emby490`** |
-| 4.8.x | `StrmGuard-0.1.27-emby49` |
+| 4.10.1.0 / 4.10.2.0 / 4.10.3.0 | `StrmGuard-0.1.5-emby410` |
+| 4.9.1.x | `StrmGuard-0.1.5-emby49` |
+| **4.9.0.x（4.9.0.38、xiaoya 改版等）** | **`StrmGuard-0.1.5-emby490`** |
+| 4.8.x | `StrmGuard-0.1.5-emby49` |
 
 判断方法：后台 → 右上角齿轮 → 关于，或直接看 `GET /System/Info` 的 `Version`。
 
@@ -847,54 +842,6 @@ curl -s "$BASE/ScheduledTasks?api_key=$TOKEN" | jq -r '.[] | select(.Key|test("S
 curl -s -X POST "$BASE/ScheduledTasks/Running/<Id>?api_key=$TOKEN"
 ```
 
-### 7.2 0.1.19 ～ 0.1.27 新增的接口
-
-```bash
-# 版本 + GitHub 最新 tag（Local=true 只读本地，不联网）
-curl -s -H "X-Emby-Token: $TOKEN" "$BASE/StrmGuard/Version?Local=false"
-
-# 代理自检：真实发一次 api.themoviedb.org/3/configuration；ProxyUrl 传 "direct" 是强制直连对照
-curl -s -X POST -H "X-Emby-Token: $TOKEN" -H "Content-Type: application/json" \
-  -d '{"Url":"https://api.themoviedb.org/3/configuration","ProxyUrl":"http://192.168.0.111:20171"}' \
-  "$BASE/StrmGuard/Proxy/Test"
-# → {"ok":true,"available":true,"status":401,"elapsedMs":1560,"proxied":true,"message":"链路可达（站点返回 401）…"}
-# 注意：401 说明链路通（TMDb 没带 key 就是这个返回），不是失败
-
-# 内置抓取器的接管状态（0.1.21 起保存配置即接管，不再需要「应用」）
-curl -s -H "X-Emby-Token: $TOKEN" "$BASE/StrmGuard/Proxy/Providers"
-
-# 账号池：逐个测 key（Source=tmdb|fanart|omdb|opensub）
-curl -s -X POST -H "X-Emby-Token: $TOKEN" -H "Content-Type: application/json" \
-  -d '{"Source":"tmdb","Keys":["key1","key2"]}' "$BASE/StrmGuard/KeyPool/Test"
-
-# 批量写库设置：六项都可空，null/空串 = 不改
-curl -s -X POST -H "X-Emby-Token: $TOKEN" -H "Content-Type: application/json" \
-  -d '{"RealtimeMonitor":true,"EnableTmdb":true,"MultiVersionByMetadata":true,
-       "SaveLocalMetadata":false,"SubtitleLanguages":"chi,eng","PreferredMetadataLanguage":"zh-CN"}' \
-  "$BASE/StrmGuard/Libraries/Apply"
-# → {"ok":true,"changed":["STRM剧集：实时监控=开；…"],"errors":[],"targets":["STRM剧集"],"message":"…"}
-
-# 查看缺少的集：LibraryIds 留空 = 用首页治理范围
-curl -s -H "X-Emby-Token: $TOKEN" "$BASE/StrmGuard/MissingEpisodes?LibraryIds=6" | jq '.rows[]'
-# → {"id":"4ceb…","name":"坂本日常","path":"/data/alist-strm/tv/日本","episodes":233,
-#    "missingCount":7542,"detail":"第10季缺 1,2,3…；第20季缺 …"}
-
-# 补充元数据：SeriesIds 传了就只补这几部剧（逗号分隔，Emby 条目 id）；留空 = 范围内所有缺集剧
-curl -s -X POST -H "X-Emby-Token: $TOKEN" -H "Content-Type: application/json" \
-  -d '{"LibraryIds":"6","SeriesIds":"4ceb055a183f37f988c09c191347a164"}' \
-  "$BASE/StrmGuard/MissingEpisodes/Fill"
-# → {"ok":true,"series":1,"removedRecords":233,"queued":"inventory","message":"…"}
-
-# 豆瓣自检：按片名走一遍搜索+详情，返回候选与失败原因（Kind=movie|tv）
-curl -s -H "X-Emby-Token: $TOKEN" "$BASE/StrmGuard/Douban/Test?Query=沙丘&Kind=movie" | jq .
-
-# 拼音排序：先预览，再写库（Overwrite=true 才会覆盖手工改过的排序名）
-curl -s -H "X-Emby-Token: $TOKEN" "$BASE/StrmGuard/SortName?Overwrite=false" | jq '{total,plan}'
-curl -s -X POST -H "X-Emby-Token: $TOKEN" -H "Content-Type: application/json" \
-  -d '{"Overwrite":false}' "$BASE/StrmGuard/SortName/Apply"
-# → {"ok":true,"changed":296,"message":"已改写 296 条 SortName（客户端刷新后按拼音排序）"}
-```
-
 ---
 
 ## 8. 文件落地规则
@@ -919,7 +866,7 @@ curl -s -X POST -H "X-Emby-Token: $TOKEN" -H "Content-Type: application/json" \
 
 ## 9. 已知限制与风险（务必读）
 
-0.1.18 及更早的条目不适用于 0.1.21 之后的版本；从 **0.1.21 起每个版本都在真机 4.10.2.0（Docker，小雅 alist-strm 网盘库）上长期跑过**：内网 6 个库、395 个 strm、102 部电影 + 1 部剧（233 集），刮削、字幕、海报、代理接管、拼音排序、缺集查询都是实测结果。4.9.1.x / 4.9.0.x / 4.8.x 三个包只做过编译与程序集核对，没有真机验证。
+这一版**没有在真实 Emby 上跑过端到端验证**（本机未安装 Emby Server，也没有 Docker/WSL）。已经做的是：两套 SDK 各编译一遍零错误零警告 → 用 MetadataLoadContext 核对程序集引用版本与 `OpenMediaSource` 签名 → 纯逻辑冒烟测试 120 项全绿（文件名解析、字幕编码、strm 解析、静默时段、代理签名、多源聚合、NFO 结构）。真机自测清单见 `docs/运维与调参.md`。
 
 具体风险点，逐条列清：
 
@@ -932,15 +879,7 @@ curl -s -X POST -H "X-Emby-Token: $TOKEN" -H "Content-Type: application/json" \
 7. **0.1.2 的旁车回填 / 补图 / 多版本合并同样未做真机验证**。其中风险最高的是「多版本合并」——它会**改文件名**，所以 `MultiVersionDryRun` 默认为 **开**，请先跑一轮看 `multiversion-*.csv` 再关。
 8. **服务端调优只改「不会立刻中断播放」的参数**。`MaxLibraryDbConnections`（4.10 叫 `MaxLibraryDatabaseConnections`）改动需要重启 Emby 才生效；`DatabaseCacheSizeMB` 是每条连接各占一份 SQLite cache，连接数调大时缓存会成倍吃内存，插件在连接数 >1 时会自动把建议值压到 512MB。
 9. **不用 Harmony / IL 魔改**。神医助手那类「独占媒体信息提取」是通过 patch MovieDb 插件实现的，本插件只用官方 API（`IItemRepository.SaveMediaStreams` / `SaveImages` / `IServerConfigurationManager`），代价是能力上限低一点，好处是升级 Emby 不会整插件炸掉。
-10. **剧集库的目录层级必须让 Emby 能分出「哪部剧」**。Emby 认的是 `tv/<剧名>/<集文件>`（或 `tv/<剧名>/Season 01/…`）。
-    实测踩过：`tv/日本/2010/某番/xxx.strm` 这种「语言/年份」多两层的结构，Emby 会把这些 strm 全归到 `tv/日本` 这一个条目下，
-    233 集里混进《某科学的超电磁炮》《会长是女仆》《Another》，季号还被年份污染（2012 被当「第 2012 季」），
-    「查看缺少的集」于是报出 7542 集假断档。**解决办法是把目录扁平化成 `tv/<剧名>/<文件>`，再删掉错条目重扫**，
-    插件这一侧不猜目录规则（猜错比不猜更糟）。
-11. **只读库不支持批量写入**。Emby 里读不到 `CollectionFolder` 或 `UpdateLibraryOptions` 的库，批量设置会自动跳过并在结果表里标出来，
-    不会静默失败，也不会写坏 `options.xml`。
-
-12. **4.10.1.0 / 4.10.2.0 / 4.10.3.0 没有对应的 NuGet SDK 包**。NuGet 上 4.10 只发布到 `4.10.0.24-beta2`，所以 emby410 包是按它编译的。补丁版本不删公开 API 是 .NET 生态的通行做法，但这是假设而非验证；万一哪天加载报 `MissingMethodException`，把 `build.ps1 -Targets 410 -EmbySdkVersion <更新的版本号>` 重编即可，源码不用改。
+10. **4.10.1.0 / 4.10.2.0 / 4.10.3.0 没有对应的 NuGet SDK 包**。NuGet 上 4.10 只发布到 `4.10.0.24-beta2`，所以 emby410 包是按它编译的。补丁版本不删公开 API 是 .NET 生态的通行做法，但这是假设而非验证；万一哪天加载报 `MissingMethodException`，把 `build.ps1 -Targets 410 -EmbySdkVersion <更新的版本号>` 重编即可，源码不用改。
 
 ---
 

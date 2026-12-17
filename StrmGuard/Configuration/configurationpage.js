@@ -56,7 +56,8 @@ define([], function () {
             'MultiVersionRenameCompanions', 'EnablePosterFill', 'PauseOnPlayback', 'EnableMaintenance',
             'EnableDouban', 'DoubanFetchDetail', 'EnableOmdb', 'EnableFanart', 'PreferFanartBackdrop',
             'WriteClearlogo', 'OutboundProxyEnabled', 'ScrapeSkipLocalNfo',
-            'TmdbKeyPoolEnabled', 'OpenSubtitlesKeyPoolEnabled', 'FanartKeyPoolEnabled', 'OmdbKeyPoolEnabled'];
+            'TmdbKeyPoolEnabled', 'OpenSubtitlesKeyPoolEnabled', 'FanartKeyPoolEnabled', 'OmdbKeyPoolEnabled',
+            'EnablePinyinSort', 'PinyinSortOverwrite'];
         var numberFields = ['InventoryBatchSize', 'InventoryBatchDelayMs', 'PerHostRequestsPerMinute',
             'StrictHostRequestsPerMinute', 'PerHostConcurrency', 'RequestTimeoutMs', 'BreakerFailureThreshold',
             'BreakerCooldownSeconds', 'QuietHoursStartHour', 'QuietHoursEndHour', 'ProbePerMinute',
@@ -164,9 +165,9 @@ define([], function () {
             });
         }
 
-        function save() {
-            setStatus('保存中…');
-            ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+        function save(silent) {
+            if (!silent) { setStatus('保存中…'); }
+            return ApiClient.getPluginConfiguration(pluginId).then(function (config) {
                 boolFields.forEach(function (f) {
                     var input = $id(f);
                     if (input) { config[f] = input.checked; }
@@ -180,15 +181,15 @@ define([], function () {
                     if (input) { config[f] = input.value; }
                 });
 
-                ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
+                return ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
                     Dashboard.processPluginConfigurationUpdateResult(result);
-                    setStatus('已保存（部分改动需重启 Emby 生效）');
+                    if (!silent) { setStatus('已保存（部分改动需重启 Emby 生效）'); }
                     syncPools();
                     loadLibraries();
                     // 代理开关/地址变了就重新覆盖一遍内置抓取器：开了打补丁，关了还原直连
                     applyProviderProxy(true);
                 }, function () {
-                    setStatus('保存失败');
+                    if (!silent) { setStatus('保存失败'); }
                 });
             });
         }
@@ -1263,8 +1264,9 @@ define([], function () {
             var out = $id('sgPinyinResult');
             if (out) { out.textContent = apply ? '正在写排序名…' : '正在统计…'; }
 
-            // 先落盘勾选范围 + 开关，再跑，避免服务端拿旧范围
-            saveScope(true).then(function () {
+            // 先整份保存（含刚才勾的开关与治理范围），再跑；旧版只 saveScope，
+            // 导致「覆盖已有排序名」这类开关根本没用上
+            save(true).then(function () {
                 if (!apply) {
                     return ApiClient.getJSON(ApiClient.getUrl('StrmGuard/SortName'));
                 }
