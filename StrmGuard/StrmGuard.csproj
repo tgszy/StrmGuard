@@ -5,9 +5,9 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>StrmGuard</AssemblyName>
     <RootNamespace>StrmGuard</RootNamespace>
-    <AssemblyVersion>0.1.9.0</AssemblyVersion>
-    <FileVersion>0.1.9.0</FileVersion>
-    <Version>0.1.9</Version>
+    <AssemblyVersion>0.1.13.0</AssemblyVersion>
+    <FileVersion>0.1.13.0</FileVersion>
+    <Version>0.1.13</Version>
     <Company>home-lab</Company>
     <Product>STRM Guard</Product>
     <Description>Emby plugin: STRM governance, cloud-drive rate limiting, incremental library sync, metadata probe, multi-source scraping, LAN proxy and subtitle landing.</Description>
@@ -48,6 +48,8 @@
     <!-- GBK/GB18030 字幕转码需要；编译期引用，运行时优先用 Emby 自带的同名程序集 -->
     <PackageReference Include="System.Text.Encoding.CodePages" Version="6.0.0" GeneratePathProperty="true" />
     <PackageReference Include="System.Memory" Version="4.6.3" ExcludeAssets="runtime" />
+    <!-- 解析 ffprobe 的 JSON 输出；运行时用 Emby 自带的 Newtonsoft，不随包分发 -->
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.1" ExcludeAssets="runtime" />
   </ItemGroup>
 
   <ItemGroup>

@@ -330,6 +330,21 @@
                 <input type="number" class="sg-num" id="ProbeMaxPerRun" min="1" />
                 <div class="sg-hint">参考值 300。一次跑太多会让整轮任务拖过下一次调度时间。</div>
             </div>
+            <div class="sg-field">
+                <label class="sg-label" for="ProbeTimeoutSeconds">单个条目超时（秒）</label>
+                <input type="number" class="sg-num" id="ProbeTimeoutSeconds" min="5" />
+                <div class="sg-hint">参考值 45。网盘冷启动慢就调大；一条卡住不影响整轮，超时算失败并进入退避。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="ProbeRetryHours">失败重试间隔（小时）</label>
+                <input type="number" class="sg-num" id="ProbeRetryHours" min="1" />
+                <div class="sg-hint">参考值 24。失败条目在退避期内不再重复请求，避免几个坏地址每轮占满名额。</div>
+            </div>
+            <div class="sg-field sg-wide">
+                <label class="sg-label" for="ProbeToolPath">ffprobe 路径</label>
+                <input type="text" class="sg-text" id="ProbeToolPath" placeholder="留空自动查找（容器内通常是 /bin/ffprobe）" />
+                <div class="sg-hint">留空自动按 <code>/bin</code> → <code>/usr/bin</code> → <code>PATH</code> 顺序找；找错了就手工填绝对路径。</div>
+            </div>
         </div>
 
         <div class="sg-sec">

@@ -1,20 +1,69 @@
 # STRM Guard — Emby Server 插件
 
 > 一个面向 **.strm 资源 / 网盘风控 / 入库 / 刮削 / 字幕 / 多版本 / 局域网代理 / 服务端调优** 的 Emby 插件。
-> 版本 0.1.7 ｜ 目标框架 netstandard2.0 ｜ 一套源码三目标编译
+> 版本 0.1.13 ｜ 目标框架 netstandard2.0 ｜ 一套源码三目标编译
 >
 > | 你的 Emby 版本 | 装哪个包 | 说明 |
 > |---|---|---|
-> | 4.10.1.0 / 4.10.2.0 / 4.10.3.0 | `StrmGuard-0.1.7-emby410.zip` | 按 4.10 SDK 编译，`OpenMediaSource` 带 `consumerId` 参数 |
-> | 4.9.1.x | `StrmGuard-0.1.7-emby49.zip` | 按 NuGet SDK 4.9.1.90 编译 |
-> | **4.9.0.x（含 4.9.0.38、xiaoya 版）** | **`StrmGuard-0.1.7-emby490.zip`** | 用服务端自带 4.9.0.38 程序集编译；装 emby49 会报 `Could not load MediaBrowser.Controller, Version=4.9.1.90` |
-> | 4.8.x | `StrmGuard-0.1.7-emby49.zip` | 能加载，但服务端体检里的连接数项会自动跳过 |
+> | 4.10.1.0 / 4.10.2.0 / 4.10.3.0 | `StrmGuard-0.1.13-emby410.zip` | 按 4.10 SDK 编译，`OpenMediaSource` 带 `consumerId` 参数 |
+> | 4.9.1.x | `StrmGuard-0.1.13-emby49.zip` | 按 NuGet SDK 4.9.1.90 编译 |
+> | **4.9.0.x（含 4.9.0.38、xiaoya 版）** | **`StrmGuard-0.1.13-emby490.zip`** | 用服务端自带 4.9.0.38 程序集编译；装 emby49 会报 `Could not load MediaBrowser.Controller, Version=4.9.1.90` |
+> | 4.8.x | `StrmGuard-0.1.13-emby49.zip` | 能加载，但服务端体检里的连接数项会自动跳过 |
 >
 > 三包内容完全一致，区别只在引用的 Emby 程序集版本。**插件必须平铺在 `plugins/` 根目录，Emby 不扫子目录。**
 
 ---
 
 ## 更新记录
+
+### 0.1.13
+
+主题：**媒体信息探测改成自研 ffprobe 链路，探测结果真进库；修容器时区偏移。**
+
+- **放弃 `RefreshMetadata(EnableRemoteContentProbe)`**：4.10 实测调用后日志写「探测完成」，
+  但库里 `MediaStreams` 全空、`RunTimeTicks` 仍为 null。改成直接 fork `ffprobe -print_format json`
+  读 strm 里的直链，再走 `IItemRepository.SaveMediaStreams` 写回（与「旁车恢复」同一条路径）
+- ffprobe 参数收着来：`-analyzeduration 6000000 -probesize 6000000 -rw_timeout 15000000`，
+  只读文件头，不把整个网盘文件拉下来；外层再套 `ProbeTimeoutSeconds`（默认 45 秒），超时直接 Kill
+- **自带 `JsonLite`（200 行递归下降解析器）**：插件上下文里加载不到 Emby 自带的 Newtonsoft
+  （`Could not load file or assembly 'Newtonsoft.Json, Version=13.0.0.0'`），打包 Newtonsoft 又会抢类型
+- 候选筛选分三档：从没探测过 → 记录说 ok 但码流丢了（返修）→ 失败且已过退避期；
+  旧版 `HasMediaStreams` 与调用处取反叠加、只挑「已有码流」条目的 bug 一并修掉
+- 失败写盘退避：`Status=fail` + `LastProbeUtcTicks`，`ProbeRetryHours`（默认 24 小时）内不再撞同一个坏地址；
+  连续失败熔断阈值 3 → 8，零星坏条目不再打断整轮
+- 探测成功顺手写 `同名-mediainfo.xml` 旁车，整库重建后可以零请求回填
+- 新增三个配置项（都在「风控探测」页，带说明与参考值）：`单个条目超时（秒）` 45、
+  `失败重试间隔（小时）` 24、`ffprobe 路径`（留空自动在 `/bin`、`/usr/bin`、`PATH` 里找）
+- 容器补 `-e TZ=Asia/Shanghai`：原来容器是 UTC，「静默时段 2:00–6:00」实际命中的是北京时间 10:00–14:00，
+  所有定时任务被静默跳过；Emby 自己的 Daily 触发器同样偏 8 小时
+- 实机验证：`待探测 5 个（库里共 3991 个 strm，缺码流 3988 个）` → 5 条全部 `探测完成`，
+  客户端读到 `hevc 1920x1080 / aac 2ch / 23.7 分`，旁车同时落盘
+
+### 0.1.12
+
+主题：**探测改自研 ffprobe 的内部迭代版**（未单独发布，直接并入 0.1.13）。
+
+### 0.1.11
+
+主题：**修探测候选筛选写反。**
+
+- `StrmLibraryHelper.HasMediaStreams(item, onlyMissing)` 在 `onlyMissing=true` 时返回 `Count>0`，
+  调用处又写了 `if (!HasMediaStreams(...)) continue;` —— 两层取反叠加，只挑「已经有码流」的条目，
+  缺码流的永远进不了队列。日志实证 `待探测 0 个（库里共 2854 个 strm）`，而库里 2499 条全无码流
+- helper 改名 `NeedsProbe`（缺码流返回 true，读不出异常也返回 true），`StrmProbeTask` 调用同步改
+- 本版仍是 `RefreshMetadata` 实现，实机验证发现"假成功"，0.1.13 才真正解决
+
+### 0.1.10
+
+主题：**修「配置全空」致命 bug —— `PluginConfiguration` 必须用属性，不能用字段。**
+
+- `GET /Plugins/{id}/Configuration` 返回 `{}`（2 字节）。根因：配置类的开关全是 **public field**，
+  Emby 的 REST 层走 ServiceStack JSON 只认属性 → 序列化成空对象；POST 也反序列化到属性 → 改不动，
+  配置页保存等于白点
+- 70 个字段全部转成 `public T X { get; set; } = 默认值;`（XmlSerializer 对属性同样支持，老 XML 兼容）
+- 实机验证：GET 返回 1837 字节 / 70 字段；POST 204；回读 `LibraryScopeIds=3 / ProbeMaxPerRun=30`；
+  `/config/plugins/configurations/StrmGuard.xml` 落盘成功
+- 同期验证增量入库可用：`共 2824 个 strm，其中 2824 个新增/变更` → `已向 Emby 上报 2824 个文件变更`
 
 ### 0.1.9
 

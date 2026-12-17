@@ -57,12 +57,12 @@ define([], function () {
         var numberFields = ['InventoryBatchSize', 'InventoryBatchDelayMs', 'PerHostRequestsPerMinute',
             'StrictHostRequestsPerMinute', 'PerHostConcurrency', 'RequestTimeoutMs', 'BreakerFailureThreshold',
             'BreakerCooldownSeconds', 'QuietHoursStartHour', 'QuietHoursEndHour', 'ProbePerMinute',
-            'ProbeMaxPerRun', 'ScrapePerMinute', 'SubtitlePerMinute', 'MediaInfoCachePerRun', 'PosterFillPerRun',
+            'ProbeMaxPerRun', 'ProbeTimeoutSeconds', 'ProbeRetryHours', 'ScrapePerMinute', 'SubtitlePerMinute', 'MediaInfoCachePerRun', 'PosterFillPerRun',
             'DoubanPerMinute', 'ProxyLinkTtlMinutes'];
         var textFields = ['StrmRoots', 'ExcludeFolders', 'StrictHosts', 'TmdbApiKey', 'TmdbLanguage',
             'TmdbFallbackLanguage', 'PosterSize', 'BackdropSize', 'OpenSubtitlesApiKey',
             'OpenSubtitlesUsername', 'OpenSubtitlesPassword', 'SubtitleLanguages',
-            'OmdbApiKey', 'FanartApiKey', 'ProxyBaseUrl', 'ProxySecret', 'MultiVersionMode'];
+            'OmdbApiKey', 'FanartApiKey', 'ProxyBaseUrl', 'ProxySecret', 'MultiVersionMode', 'ProbeToolPath'];
 
         function setStatus(text) {
             var node = $id('sgStatus');

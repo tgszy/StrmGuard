@@ -3,8 +3,11 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.Entities;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.IO;
 using MediaBrowser.Model.Logging;
@@ -22,13 +25,15 @@ namespace StrmGuard.Tasks
         private readonly ILogger _logger;
         private readonly IFileSystem _fileSystem;
         private readonly ILibraryManager _libraryManager;
+        private readonly IItemRepository _itemRepository;
         private readonly ISessionManager _sessionManager;
 
-        public StrmProbeTask(ILogger logger, IFileSystem fileSystem, ILibraryManager libraryManager, ISessionManager sessionManager)
+        public StrmProbeTask(ILogger logger, IFileSystem fileSystem, ILibraryManager libraryManager, IItemRepository itemRepository, ISessionManager sessionManager)
         {
             _logger = logger;
             _fileSystem = fileSystem;
             _libraryManager = libraryManager;
+            _itemRepository = itemRepository;
             _sessionManager = sessionManager;
         }
 
@@ -87,31 +92,49 @@ namespace StrmGuard.Tasks
             var all = StrmLibraryHelper.GetStrmItems(_libraryManager);
             var stateStore = runtime.State;
 
-            var candidates = new List<MediaBrowser.Controller.Entities.BaseItem>();
+            var maxPerRun = cfg.ProbeMaxPerRun < 1 ? 1 : cfg.ProbeMaxPerRun;
+            var retryTicks = TimeSpan.FromHours(cfg.ProbeRetryHours < 1 ? 1 : cfg.ProbeRetryHours).Ticks;
+            var now = StrmRecord.Now;
+
+            // 分三档：从没碰过的（0）-> 曾经 ok 但码流丢了要返修（1）-> 失败过且已过退避期（2）
+            var picked = new List<Tuple<int, MediaBrowser.Controller.Entities.BaseItem>>();
             foreach (var item in all)
             {
-                if (!StrmLibraryHelper.HasMediaStreams(item, cfg.ProbeOnlyMissingStreams))
+                if (!StrmLibraryHelper.NeedsProbe(item, cfg.ProbeOnlyMissingStreams))
                 {
                     continue;
                 }
 
                 var record = stateStore.Get(item.Path);
-                if (record != null && record.LastProbeUtcTicks > 0)
+                if (record == null || record.LastProbeUtcTicks <= 0)
                 {
-                    // 探测成功过就不再重复请求网盘
+                    picked.Add(Tuple.Create(0, item));
                     continue;
                 }
 
-                candidates.Add(item);
+                var claimedOk = string.Equals(record.Status, "ok", StringComparison.OrdinalIgnoreCase);
+                if (claimedOk)
+                {
+                    // 记录说 ok，但库里还是没有码流（旧版本假成功、或整库重建丢了信息）-> 立即返修
+                    picked.Add(Tuple.Create(1, item));
+                    continue;
+                }
+
+                // 失败过：退避期内不再撞同一个坑，否则每轮都被同一个坏地址占满名额
+                if (now - record.LastProbeUtcTicks >= retryTicks)
+                {
+                    picked.Add(Tuple.Create(2, item));
+                }
             }
 
-            var maxPerRun = cfg.ProbeMaxPerRun < 1 ? 1 : cfg.ProbeMaxPerRun;
-            if (candidates.Count > maxPerRun)
-            {
-                candidates = candidates.Take(maxPerRun).ToList();
-            }
+            var candidates = picked
+                .OrderBy(p => p.Item1)
+                .Select(p => p.Item2)
+                .Take(maxPerRun)
+                .ToList();
 
-            _logger.Info("STRM Guard: 待探测 {0} 个（库里共 {1} 个 strm）", candidates.Count, all.Count);
+            _logger.Info("STRM Guard: 待探测 {0} 个（库里共 {1} 个 strm，缺码流 {2} 个）",
+                candidates.Count, all.Count, picked.Count);
             if (candidates.Count == 0)
             {
                 progress.Report(100);
@@ -136,18 +159,34 @@ namespace StrmGuard.Tasks
 
                 try
                 {
-                    var options = new MetadataRefreshOptions(_fileSystem)
+                    var target = StrmFile.ReadTarget(item.Path);
+                    if (string.IsNullOrWhiteSpace(target))
                     {
-                        EnableRemoteContentProbe = true,
-                        ReplaceAllMetadata = false,
-                        MetadataRefreshMode = MetadataRefreshMode.ValidationOnly,
-                        ImageRefreshMode = MetadataRefreshMode.ValidationOnly,
-                        ReplaceAllImages = false,
-                        EnableThumbnailImageExtraction = false,
-                        Recursive = false
-                    };
+                        throw new InvalidOperationException("strm 里没有可用的目标地址");
+                    }
 
-                    await item.RefreshMetadata(options, cancellationToken).ConfigureAwait(false);
+                    var timeout = cfg.ProbeTimeoutSeconds < 5 ? 5 : cfg.ProbeTimeoutSeconds;
+                    var probed = MediaProbe.Probe(target, cfg.ProbeToolPath, timeout * 1000);
+                    if (!probed.Ok)
+                    {
+                        throw new InvalidOperationException("ffprobe 未解析出任何码流");
+                    }
+
+                    _itemRepository.SaveMediaStreams(item.InternalId, probed.Streams, cancellationToken);
+
+                    if (probed.RunTimeTicks > 0)
+                    {
+                        item.RunTimeTicks = probed.RunTimeTicks;
+                    }
+
+                    item.UpdateToRepository(ItemUpdateType.MetadataEdit);
+
+                    // 顺手落旁车，整库重建后可以零请求恢复
+                    var sidecar = MediaInfoCache.SidecarPath(item.Path);
+                    if (!string.IsNullOrEmpty(sidecar))
+                    {
+                        MediaInfoCache.Write(sidecar, MediaInfoCache.FromStreams(probed.Streams, probed.RunTimeTicks, target), true);
+                    }
 
                     record.LastProbeUtcTicks = StrmRecord.Now;
                     record.Status = "ok";
@@ -155,7 +194,7 @@ namespace StrmGuard.Tasks
                     stateStore.Save();
 
                     consecutiveFailures = 0;
-                    _logger.Info("STRM Guard: 探测完成 [{0}/{1}] {2}", done + 1, candidates.Count, item.Path);
+                    _logger.Info("STRM Guard: 探测完成 [{0}/{1}] {2} [{3}]", done + 1, candidates.Count, item.Path, probed.Summary);
                 }
                 catch (OperationCanceledException)
                 {
@@ -165,14 +204,17 @@ namespace StrmGuard.Tasks
                 {
                     consecutiveFailures++;
                     record.LastError = ex.Message;
+                    record.Status = "fail";
+                    record.LastProbeUtcTicks = StrmRecord.Now;
                     stateStore.Save();
 
                     _logger.Warn("STRM Guard: 探测失败 {0} - {1}", item.Path, ex.Message);
 
-                    // 连续失败说明网盘/解析侧已经异常，先收手，下一轮再来
-                    if (consecutiveFailures >= 3)
+                    // 连续失败说明网盘/解析侧整体异常，先收手，下一轮再来；
+                    // 阈值别设太小，否则零星几个坏地址就会把一整轮探测打断。
+                    if (consecutiveFailures >= 8)
                     {
-                        _logger.Warn("STRM Guard: 连续 3 次失败，本轮探测提前结束");
+                        _logger.Warn("STRM Guard: 连续 8 次失败，本轮探测提前结束");
                         break;
                     }
                 }

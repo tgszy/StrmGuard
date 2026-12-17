@@ -83,7 +83,12 @@ namespace StrmGuard.Core
             return roots.Where(r => scope.Any(s => LibraryScope.Overlaps(r, s))).ToList();
         }
 
-        public static bool HasMediaStreams(BaseItem item, bool onlyMissing)
+        /// <summary>
+        /// 这个条目是否需要探测。onlyMissing=true → 只挑「没有码流信息」的条目。
+        /// ⚠ 旧版这里叫 HasMediaStreams，语义和调用处的取反叠在一起变成「只探测已经有码流的条目」，
+        /// 结果缺码流的条目永远进不了探测队列（日志里一直是「待探测 0 个」）。改成 NeedsProbe 后不再歧义。
+        /// </summary>
+        public static bool NeedsProbe(BaseItem item, bool onlyMissing)
         {
             if (!onlyMissing)
             {
@@ -92,11 +97,13 @@ namespace StrmGuard.Core
 
             try
             {
-                return item.GetMediaStreams().Count > 0;
+                var streams = item.GetMediaStreams();
+                return streams == null || streams.Count == 0;
             }
             catch (Exception)
             {
-                return false;
+                // 读不出来就当作缺码流，交给探测去补
+                return true;
             }
         }
 
