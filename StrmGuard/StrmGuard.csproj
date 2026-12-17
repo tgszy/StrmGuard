@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>StrmGuard</AssemblyName>
+    <RootNamespace>StrmGuard</RootNamespace>
+    <AssemblyVersion>0.1.1.0</AssemblyVersion>
+    <FileVersion>0.1.1.0</FileVersion>
+    <Version>0.1.1</Version>
+    <Company>home-lab</Company>
+    <Product>STRM Guard</Product>
+    <Description>Emby plugin: STRM governance, cloud-drive rate limiting, incremental library sync, metadata probe, subtitle landing.</Description>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <EnableDefaultEmbeddedResourceItems>false</EnableDefaultEmbeddedResourceItems>
+    <!-- 与服务端大版本对齐；升级 Emby 大版本时改这里并重新编译即可 -->
+    <EmbySdkVersion>4.9.1.90</EmbySdkVersion>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MediaBrowser.Server.Core" Version="$(EmbySdkVersion)" />
+    <!-- GBK/GB18030 字幕转码需要；编译期引用，运行时优先用 Emby 自带的同名程序集 -->
+    <PackageReference Include="System.Text.Encoding.CodePages" Version="6.0.0" GeneratePathProperty="true" />
+    <PackageReference Include="System.Memory" Version="4.6.3" ExcludeAssets="runtime" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Configuration\configurationpage.html" />
+  </ItemGroup>
+
+  <Target Name="CopyCodePages" AfterTargets="Build">
+    <Copy Condition="Exists('$(PkgSystem_Text_Encoding_CodePages)\lib\netstandard2.0\System.Text.Encoding.CodePages.dll')"
+          SourceFiles="$(PkgSystem_Text_Encoding_CodePages)\lib\netstandard2.0\System.Text.Encoding.CodePages.dll"
+          DestinationFolder="$(OutputPath)"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>
+
+

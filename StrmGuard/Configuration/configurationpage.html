@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8" />
+    <title>STRM Guard</title>
+    <style>
+        .sg-wrap { max-width: 980px; }
+        .sg-section { border: 1px solid #292929; border-radius: 4px; padding: 12px 16px; margin-bottom: 16px; background: #101010; }
+        .sg-section h2 { font-size: 1.1em; margin: 0 0 10px 0; color: #52b54b; }
+        .sg-row { display: flex; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+        .sg-row label { flex: 0 0 260px; font-size: 0.95em; }
+        .sg-row input[type=text], .sg-row input[type=number], .sg-row input[type=password], .sg-row select {
+            flex: 1 1 320px; min-width: 220px; padding: 4px 6px; background: #1b1b1b; color: #eee; border: 1px solid #333; border-radius: 3px;
+        }
+        .sg-row .sg-hint { flex: 1 1 100%; color: #888; font-size: 0.82em; margin: 2px 0 0 260px; }
+        .sg-actions { margin: 18px 0; }
+        .sg-btn { background: #52b54b; color: #fff; border: 0; border-radius: 3px; padding: 8px 18px; cursor: pointer; margin-right: 8px; }
+        .sg-btn.secondary { background: #333; }
+        .sg-table { width: 100%; border-collapse: collapse; font-size: 0.85em; }
+        .sg-table th, .sg-table td { border-bottom: 1px solid #262626; padding: 4px 6px; text-align: left; }
+        .sg-status { margin-top: 8px; color: #8ab4f8; font-size: 0.9em; min-height: 1.2em; }
+    </style>
+</head>
+<body>
+<div id="StrmGuardPage" class="sg-wrap">
+
+    <div class="sg-actions">
+        <button id="sgSave" class="sg-btn">保存配置</button>
+        <button id="sgReload" class="sg-btn secondary">重新载入</button>
+        <button id="sgStatusBtn" class="sg-btn secondary">刷新状态</button>
+        <span id="sgStatus" class="sg-status"></span>
+    </div>
+
+    <div class="sg-section">
+        <h2>总开关</h2>
+        <div class="sg-row"><label>增量入库</label><input type="checkbox" id="EnableInventory" /></div>
+        <div class="sg-row"><label>媒体信息探测</label><input type="checkbox" id="EnableProbe" /></div>
+        <div class="sg-row"><label>中文刮削（TMDB）</label><input type="checkbox" id="EnableScrape" /></div>
+        <div class="sg-row"><label>字幕落地（OpenSubtitles）</label><input type="checkbox" id="EnableSubtitle" /></div>
+        <div class="sg-row"><label>播放源接管（beta）</label><input type="checkbox" id="EnableSourceOverride" />
+            <div class="sg-hint">把 strm 里的地址直接交给播放器。可能与 Emby 内置源重复，先在单库试。风险见 README §9。</div>
+        </div>
+    </div>
+
+    <div class="sg-section">
+        <h2>库路径与入库</h2>
+        <div class="sg-row"><label>STRM 根目录</label><input type="text" id="StrmRoots" placeholder="/mnt/strm;/mnt/strm2" />
+            <div class="sg-hint">多个用英文分号分隔；留空则只处理 Emby 库里已有的 strm 条目。</div>
+        </div>
+        <div class="sg-row"><label>跳过目录名</label><input type="text" id="ExcludeFolders" /></div>
+        <div class="sg-row"><label>每批上报数量</label><input type="number" id="InventoryBatchSize" min="10" /></div>
+        <div class="sg-row"><label>批次间隔（毫秒）</label><input type="number" id="InventoryBatchDelayMs" min="0" /></div>
+        <div class="sg-row"><label>精准上报文件变更</label><input type="checkbox" id="ReportFileSystemChanged" /></div>
+        <div class="sg-row"><label>额外排一次全库扫描</label><input type="checkbox" id="QueueFullLibraryScan" /></div>
+        <div class="sg-row"><label>删除磁盘上已消失的条目</label><input type="checkbox" id="DeleteMissingItems" /></div>
+        <div class="sg-row"><label>检测 strm 目标可达性</label><input type="checkbox" id="ValidateStrmTargets" />
+            <div class="sg-hint">开启后每轮会向 strm 目标发一次 Range 请求探活，会计入网盘闸门的请求预算。</div>
+        </div>
+    </div>
+
+    <div class="sg-section">
+        <h2>网盘风控</h2>
+        <div class="sg-row"><label>普通域名每分钟请求数</label><input type="number" id="PerHostRequestsPerMinute" min="1" /></div>
+        <div class="sg-row"><label>风控重点域名</label><input type="text" id="StrictHosts" />
+            <div class="sg-hint">逗号分隔；命中这些域名的请求走「重点域名每分钟请求数」的更低频率。</div>
+        </div>
+        <div class="sg-row"><label>重点域名每分钟请求数</label><input type="number" id="StrictHostRequestsPerMinute" min="1" />
+            <div class="sg-hint">115 建议 8~12，夸克/UC 12，百度 6。宁可慢，不要被封。</div>
+        </div>
+        <div class="sg-row"><label>单域名并发上限</label><input type="number" id="PerHostConcurrency" min="1" />
+            <div class="sg-hint">保持 1；并发是最容易被网盘判定为异常的信号。</div>
+        </div>
+        <div class="sg-row"><label>请求超时（毫秒）</label><input type="number" id="RequestTimeoutMs" min="3000" /></div>
+        <div class="sg-row"><label>连续失败熔断阈值</label><input type="number" id="BreakerFailureThreshold" min="1" /></div>
+        <div class="sg-row"><label>熔断冷静期（秒）</label><input type="number" id="BreakerCooldownSeconds" min="10" /></div>
+        <div class="sg-row"><label>启用静默时段</label><input type="checkbox" id="QuietHoursEnabled" /></div>
+        <div class="sg-row"><label>静默时段（小时）</label>
+            <input type="number" id="QuietHoursStartHour" min="0" max="23" style="max-width:90px" />
+            <span style="margin:0 6px">→</span>
+            <input type="number" id="QuietHoursEndHour" min="0" max="23" style="max-width:90px" />
+            <div class="sg-hint">该时段内所有定时任务直接跳过，避开网盘夜间风控扫描与带宽高峰。</div>
+        </div>
+    </div>
+
+    <div class="sg-section">
+        <h2>媒体信息探测</h2>
+        <div class="sg-row"><label>每分钟探测条目数</label><input type="number" id="ProbePerMinute" min="1" /></div>
+        <div class="sg-row"><label>只探测缺少码流信息的条目</label><input type="checkbox" id="ProbeOnlyMissingStreams" /></div>
+        <div class="sg-row"><label>单次任务上限</label><input type="number" id="ProbeMaxPerRun" min="1" /></div>
+    </div>
+
+    <div class="sg-section">
+        <h2>刮削（TMDB）</h2>
+        <div class="sg-row"><label>TMDB API Key</label><input type="password" id="TmdbApiKey" placeholder="v3 api key" /></div>
+        <div class="sg-row"><label>主语言</label><input type="text" id="TmdbLanguage" placeholder="zh-CN" /></div>
+        <div class="sg-row"><label>兜底语言</label><input type="text" id="TmdbFallbackLanguage" placeholder="en-US" /></div>
+        <div class="sg-row"><label>海报尺寸</label><input type="text" id="PosterSize" placeholder="w500" /></div>
+        <div class="sg-row"><label>背景图尺寸</label><input type="text" id="BackdropSize" placeholder="w1280" /></div>
+        <div class="sg-row"><label>写 NFO</label><input type="checkbox" id="WriteNfo" /></div>
+        <div class="sg-row"><label>下载海报/背景图</label><input type="checkbox" id="DownloadImages" /></div>
+        <div class="sg-row"><label>覆盖已有 NFO</label><input type="checkbox" id="OverwriteExistingNfo" /></div>
+        <div class="sg-row"><label>覆盖已有图片</label><input type="checkbox" id="OverwriteExistingPoster" /></div>
+        <div class="sg-row"><label>每分钟刮削条目数</label><input type="number" id="ScrapePerMinute" min="1" /></div>
+    </div>
+
+    <div class="sg-section">
+        <h2>字幕（OpenSubtitles）</h2>
+        <div class="sg-row"><label>Api-Key</label><input type="password" id="OpenSubtitlesApiKey" /></div>
+        <div class="sg-row"><label>用户名</label><input type="text" id="OpenSubtitlesUsername" /></div>
+        <div class="sg-row"><label>密码</label><input type="password" id="OpenSubtitlesPassword" /></div>
+        <div class="sg-row"><label>语言优先级</label><input type="text" id="SubtitleLanguages" placeholder="zh-cn,zh-tw,en" />
+            <div class="sg-hint">按顺序尝试，命中即停。</div>
+        </div>
+        <div class="sg-row"><label>已有字幕则跳过</label><input type="checkbox" id="SubtitleSkipIfExists" /></div>
+        <div class="sg-row"><label>转成 UTF-8</label><input type="checkbox" id="SubtitleConvertToUtf8" />
+            <div class="sg-hint">GBK/GB18030 老字幕必须转，否则 Emby 显示乱码。</div>
+        </div>
+        <div class="sg-row"><label>每分钟处理条目数</label><input type="number" id="SubtitlePerMinute" min="1" /></div>
+    </div>
+
+    <div class="sg-section">
+        <h2>运行状态</h2>
+        <div id="sgTotals" class="sg-status"></div>
+        <table class="sg-table" style="margin-top:10px">
+            <thead><tr><th>域名</th><th>限额/分</th><th>请求</th><th>失败</th><th>熔断</th><th>冷静期(s)</th><th>最后错误</th></tr></thead>
+            <tbody id="sgHosts"></tbody>
+        </table>
+        <div style="margin-top:12px">
+            <button class="sg-btn secondary" data-run="inventory">立即增量入库</button>
+            <button class="sg-btn secondary" data-run="probe">立即探测</button>
+            <button class="sg-btn secondary" data-run="scrape">立即刮削</button>
+            <button class="sg-btn secondary" data-run="subtitle">立即找字幕</button>
+            <button class="sg-btn secondary" data-reset="breakers">重置熔断器</button>
+            <button class="sg-btn secondary" data-reset="all">重置全部标记</button>
+        </div>
+    </div>
+</div>
+
+<script type="text/javascript">
+    (function () {
+        var pluginId = '9f2c1d5a-6b34-4c8e-9a11-7d3f0c2b6a41';
+        var boolFields = ['EnableInventory', 'EnableProbe', 'EnableScrape', 'EnableSubtitle', 'EnableSourceOverride',
+            'ReportFileSystemChanged', 'QueueFullLibraryScan', 'DeleteMissingItems', 'ValidateStrmTargets',
+            'QuietHoursEnabled', 'ProbeOnlyMissingStreams', 'WriteNfo', 'DownloadImages',
+            'OverwriteExistingNfo', 'OverwriteExistingPoster', 'SubtitleSkipIfExists', 'SubtitleConvertToUtf8'];
+        var numberFields = ['InventoryBatchSize', 'InventoryBatchDelayMs', 'PerHostRequestsPerMinute',
+            'StrictHostRequestsPerMinute', 'PerHostConcurrency', 'RequestTimeoutMs', 'BreakerFailureThreshold',
+            'BreakerCooldownSeconds', 'QuietHoursStartHour', 'QuietHoursEndHour', 'ProbePerMinute',
+            'ProbeMaxPerRun', 'ScrapePerMinute', 'SubtitlePerMinute'];
+        var textFields = ['StrmRoots', 'ExcludeFolders', 'StrictHosts', 'TmdbApiKey', 'TmdbLanguage',
+            'TmdbFallbackLanguage', 'PosterSize', 'BackdropSize', 'OpenSubtitlesApiKey',
+            'OpenSubtitlesUsername', 'OpenSubtitlesPassword', 'SubtitleLanguages'];
+
+        function setStatus(text) {
+            document.getElementById('sgStatus').textContent = text || '';
+        }
+
+        function load() {
+            setStatus('读取配置…');
+            ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                boolFields.forEach(function (f) {
+                    var el = document.getElementById(f);
+                    if (el) { el.checked = config[f] === true || config[f] === 'true'; }
+                });
+                numberFields.forEach(function (f) {
+                    var el = document.getElementById(f);
+                    if (el && config[f] !== undefined && config[f] !== null) { el.value = config[f]; }
+                });
+                textFields.forEach(function (f) {
+                    var el = document.getElementById(f);
+                    if (el && config[f] !== undefined && config[f] !== null) { el.value = config[f]; }
+                });
+                setStatus('配置已载入');
+            }, function () {
+                setStatus('读取配置失败');
+            });
+        }
+
+        function save() {
+            setStatus('保存中…');
+            ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                boolFields.forEach(function (f) {
+                    var el = document.getElementById(f);
+                    if (el) { config[f] = el.checked; }
+                });
+                numberFields.forEach(function (f) {
+                    var el = document.getElementById(f);
+                    if (el) { config[f] = parseInt(el.value, 10) || 0; }
+                });
+                textFields.forEach(function (f) {
+                    var el = document.getElementById(f);
+                    if (el) { config[f] = el.value; }
+                });
+
+                ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
+                    Dashboard.processPluginConfigurationUpdateResult(result);
+                    setStatus('已保存（部分改动需重启 Emby 生效）');
+                }, function () {
+                    setStatus('保存失败');
+                });
+            });
+        }
+
+        function refreshStatus() {
+            var url = ApiClient.getUrl('StrmGuard/Status');
+            ApiClient.getJSON(url).then(function (data) {
+                var t = data.totals || {};
+                document.getElementById('sgTotals').textContent =
+                    '记录 ' + (t.records || 0) + ' 条｜正常 ' + (t.ok || 0) + '｜死链 ' + (t.dead || 0) +
+                    '｜已探测 ' + (t.probed || 0) + '｜已刮削 ' + (t.scraped || 0) + '｜已配字幕 ' + (t.subtitled || 0) +
+                    '｜静默时段' + ((data.quietHours && data.quietHours.active) ? '生效中' : '未生效');
+
+                var tbody = document.getElementById('sgHosts');
+                tbody.innerHTML = '';
+                (data.hosts || []).forEach(function (h) {
+                    var tr = document.createElement('tr');
+                    tr.innerHTML = '<td>' + h.Host + '</td><td>' + h.LimitPerMinute + '</td><td>' + h.Requests +
+                        '</td><td>' + h.Failures + '</td><td>' + h.BreakerTrips + '</td><td>' +
+                        h.CooldownRemainingSeconds + '</td><td>' + (h.LastError || '') + '</td>';
+                    tbody.appendChild(tr);
+                });
+            }, function () {
+                setStatus('状态接口不可用');
+            });
+        }
+
+        function runTask(name) {
+            setStatus('已提交任务：' + name);
+            ApiClient.ajax({
+                type: 'POST',
+                url: ApiClient.getUrl('StrmGuard/Run'),
+                data: JSON.stringify({ Task: name }),
+                contentType: 'application/json'
+            }).then(function () {
+                setTimeout(refreshStatus, 1500);
+            });
+        }
+
+        function reset(what) {
+            setStatus('重置中：' + what);
+            ApiClient.ajax({
+                type: 'POST',
+                url: ApiClient.getUrl('StrmGuard/Reset'),
+                data: JSON.stringify({ What: what }),
+                contentType: 'application/json'
+            }).then(function () {
+                refreshStatus();
+            });
+        }
+
+        document.getElementById('sgSave').onclick = save;
+        document.getElementById('sgReload').onclick = load;
+        document.getElementById('sgStatusBtn').onclick = refreshStatus;
+
+        Array.prototype.forEach.call(document.querySelectorAll('[data-run]'), function (btn) {
+            btn.onclick = function () { runTask(btn.getAttribute('data-run')); };
+        });
+        Array.prototype.forEach.call(document.querySelectorAll('[data-reset]'), function (btn) {
+            btn.onclick = function () { reset(btn.getAttribute('data-reset')); };
+        });
+
+        load();
+        setTimeout(refreshStatus, 800);
+    })();
+</script>
+</body>
+</html>
