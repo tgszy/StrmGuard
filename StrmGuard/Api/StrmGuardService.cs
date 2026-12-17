@@ -8,9 +8,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Net;
+using MediaBrowser.Common;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
+using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.Logging;
 using MediaBrowser.Model.Services;
 using MediaBrowser.Model.Tasks;
@@ -41,7 +43,7 @@ namespace StrmGuard.Api
     [Route("/StrmGuard/Reset", "POST", Summary = "重置标记/熔断器")]
     public class ResetStrmGuardState : IReturn<object>
     {
-        /// <summary>breakers | scrape | probe | subtitle | all</summary>
+        /// <summary>breakers | scrape | failed | probe | subtitle | keypool | all</summary>
         public string What { get; set; }
     }
 
@@ -140,6 +142,16 @@ namespace StrmGuard.Api
         public string ProxyUrl { get; set; }
     }
 
+    [Route("/StrmGuard/Proxy/Providers", "GET", Summary = "查看代理作用范围：已覆盖多少个 Emby 内置抓取器")]
+    public class GetStrmGuardProviderProxy : IReturn<object>
+    {
+    }
+
+    [Route("/StrmGuard/Proxy/Providers/Apply", "POST", Summary = "把代理作用范围应用到 Emby 内置抓取器（TMDB / OpenSubtitles / OMDb 等）")]
+    public class ApplyStrmGuardProviderProxy : IReturn<object>
+    {
+    }
+
     [Route("/StrmGuard/Fetchers", "GET", Summary = "读取某一类型（Movie/Series）的抓取器顺序")]
     public class GetStrmGuardFetchers : IReturn<object>
     {
@@ -166,10 +178,30 @@ namespace StrmGuard.Api
         public bool? Tv { get; set; }
     }
 
+    [Route("/StrmGuard/KeyPool", "GET", Summary = "查看 API Key 账号池状态（每把 key 的用法/冷却）")]
+    public class GetStrmGuardKeyPool : IReturn<object>
+    {
+    }
+
+    [Route("/StrmGuard/KeyPool/Test", "POST", Summary = "逐把测试某个源的 API Key 是否可用（结果写回冷却状态）")]
+    public class TestStrmGuardKeyPool : IReturn<object>
+    {
+        /// <summary>tmdb / opensubtitles / fanart / omdb。</summary>
+        public string Source { get; set; }
+
+        /// <summary>可选：用页面上没保存的主 key 来测。</summary>
+        public string Primary { get; set; }
+
+        /// <summary>可选：用页面上没保存的备用 key 串（一行一个）。</summary>
+        public string Extras { get; set; }
+
+        /// <summary>可选：按「账号池已启用」来测，会连备用 key 一起测。</summary>
+        public bool Enabled { get; set; }
+    }
+
     /// <summary>
     /// 给配置页和 curl 用的轻量接口。所有路由都在 /StrmGuard 下，需要管理员身份（[Authenticated]）。
-    /// </summary>
-    [Authenticated]
+    /// </summary>    [Authenticated]
     public class StrmGuardService : IService
     {
         private readonly ILogger _logger;
@@ -178,6 +210,8 @@ namespace StrmGuard.Api
         private readonly IApplicationPaths _appPaths;
         private readonly ILibraryManager _libraryManager;
         private readonly IHttpClient _httpClient;
+        private readonly IApplicationHost _appHost;
+        private readonly IProviderManager _providerManager;
 
         public StrmGuardService(
             ILogger logger,
@@ -185,7 +219,9 @@ namespace StrmGuard.Api
             IServerConfigurationManager configManager,
             IApplicationPaths appPaths,
             ILibraryManager libraryManager,
-            IHttpClient httpClient)
+            IHttpClient httpClient,
+            IApplicationHost appHost,
+            IProviderManager providerManager)
         {
             _logger = logger;
             _taskManager = taskManager;
@@ -193,6 +229,8 @@ namespace StrmGuard.Api
             _appPaths = appPaths;
             _libraryManager = libraryManager;
             _httpClient = httpClient;
+            _appHost = appHost;
+            _providerManager = providerManager;
         }
 
         public object Get(GetStrmGuardStatus request)
@@ -246,7 +284,9 @@ namespace StrmGuard.Api
                     url = cfg.OutboundProxyUrl,
                     mode = cfg.OutboundProxyMode,
                     hosts = cfg.OutboundProxyHosts,
-                    configured = Proxy.OutboundProxy.Configured
+                    configured = Proxy.OutboundProxy.Configured,
+                    patchedProviders = ProviderProxy.PatchedCount,
+                    patchMessage = ProviderProxy.LastMessage
                 },
                 tasks = _taskManager.ScheduledTasks
                     .Where(t => string.Equals(t.Category, "STRM Guard", StringComparison.OrdinalIgnoreCase))
@@ -674,6 +714,42 @@ namespace StrmGuard.Api
         /// 测出站代理：按当前（或传入的）代理地址请求一次目标站。
         /// 返回「经代理 / 直连」「HTTP 状态」「耗时」——HTTP 4xx 也算链路通，只有连接失败才是不可用。
         /// </summary>
+        /// <summary>代理作用范围：仅查看（不触发补丁）。</summary>
+        public object Get(GetStrmGuardProviderProxy request)
+        {
+            var cfg = Plugin.Settings;
+            var runtime = StrmGuardRuntime.Current;
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
+
+            return new
+            {
+                server = new
+                {
+                    enabled = cfg.OutboundProxyEnabled,
+                    url = cfg.OutboundProxyUrl,
+                    mode = string.IsNullOrWhiteSpace(cfg.OutboundProxyMode) ? "all" : cfg.OutboundProxyMode,
+                    hosts = cfg.OutboundProxyHosts
+                },
+                patch = ProviderProxy.Snapshot(),
+                scope = "Emby 服务器进程内所有对公网的 HTTP(S) 出站请求（插件刮削/字幕/补图 + 内置 TMDB 等抓取器），内网与环回永远直连；与播放链路无关"
+            };
+        }
+
+        /// <summary>把代理作用范围应用到内置抓取器（神医助手同款做法：给抓取器实例套一层代理装饰器）。</summary>
+        public object Post(ApplyStrmGuardProviderProxy request)
+        {
+            var runtime = StrmGuardRuntime.Current;
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
+
+            ProviderProxy.Apply(_appHost, _providerManager, _logger, "manual");
+
+            return new
+            {
+                ok = ProviderProxy.PatchedCount > 0,
+                patch = ProviderProxy.Snapshot()
+            };
+        }
+
         public async Task<object> Post(TestStrmGuardProxy request)
         {
             var cfg = Plugin.Settings;
@@ -1089,9 +1165,343 @@ namespace StrmGuard.Api
             };
         }
 
-        public object Post(ApplyStrmGuardLibraryOptions request)
+        // ───────────── API Key 账号池（0.1.19）─────────────
+
+        /// <summary>四个源各有多少把 key、每把用过几次、有没有在冷却。key 只露头尾 4 位。</summary>
+        public object Get(GetStrmGuardKeyPool request)
         {
-            if (request == null)
+            var cfg = Plugin.Settings;
+            var sources = new List<object>
+            {
+                PoolView(ApiKeyPool.TmdbSource, "TMDB", cfg.TmdbKeyPoolEnabled, cfg.TmdbApiKey, cfg.TmdbApiKeys),
+                PoolView(ApiKeyPool.OpenSubtitlesSource, "OpenSubtitles", cfg.OpenSubtitlesKeyPoolEnabled,
+                    cfg.OpenSubtitlesApiKey, cfg.OpenSubtitlesApiKeys),
+                PoolView(ApiKeyPool.FanartSource, "Fanart.tv", cfg.FanartKeyPoolEnabled, cfg.FanartApiKey, cfg.FanartApiKeys),
+                PoolView(ApiKeyPool.OmdbSource, "OMDb", cfg.OmdbKeyPoolEnabled, cfg.OmdbApiKey, cfg.OmdbApiKeys)
+            };
+
+            return new { ok = true, sources };
+        }
+
+        private object PoolView(string source, string label, bool enabled, string primary, string extras)
+        {
+            var keys = ApiKeyPool.Snapshot(source, enabled, primary, extras);
+            return new
+            {
+                source,
+                label,
+                enabled,
+                count = keys.Count,
+                ready = keys.Count(k => k.CooldownRemainingSeconds == 0),
+                keys
+            };
+        }
+
+        /// <summary>
+        /// 逐把打一次最轻的请求，直接告诉用户「可用 / 不可用 + HTTP 状态」。
+        /// 测出来的失败会写回账号池（进冷却），所以测试结果和任务里的实际轮询行为一致。
+        /// </summary>
+        public async Task<object> Post(TestStrmGuardKeyPool request)
+        {
+            var cfg = Plugin.Settings;
+            var source = NormalizePoolSource(request == null ? null : request.Source);
+            if (source == null)
+            {
+                return new { ok = false, message = "Source 只能是 tmdb / opensubtitles / fanart / omdb" };
+            }
+
+            bool enabled;
+            string primary;
+            string extras;
+            PoolArgs(cfg, source, out enabled, out primary, out extras);
+
+            // 前端会把输入框里的值传过来，所以「刚填完还没保存」也能先测
+            if (request.Primary != null)
+            {
+                primary = request.Primary;
+            }
+
+            if (request.Extras != null)
+            {
+                extras = request.Extras;
+            }
+
+            if (request.Enabled)
+            {
+                enabled = true;
+            }
+
+            var keys = ApiKeyPool.Effective(enabled, primary, extras);
+            if (keys.Length == 0)
+            {
+                return new
+                {
+                    ok = false,
+                    source,
+                    message = enabled
+                        ? "这个源还没有任何 key：主 key 和备用 key 都空着"
+                        : "这个源还没填主 key"
+                };
+            }
+
+            var runtime = StrmGuardRuntime.Current;
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
+
+            var results = new List<object>();
+            var okCount = 0;
+
+            // 演练「点测试这一刻」接下来的轮询顺序（只读，不改指针）——放在探测之前，
+            // 才能看到还没被冷却前的真实顺序；探测之后顺序会变（坏的被踢出）。
+            var rotation = ApiKeyPool.Peek(source, enabled, primary, extras, Math.Min(4, Math.Max(2, keys.Length * 2)))
+                .Select(ApiKeyPool.Mask).ToList();
+
+            foreach (var key in keys)
+            {
+                var probe = await ProbePoolKeyAsync(source, key, runtime, CancellationToken.None).ConfigureAwait(false);
+
+                if (probe.Status > 0)
+                {
+                    ApiKeyPool.Report(source, key, probe.Status, probe.Ok ? "" : probe.Message);
+                }
+
+                if (probe.Ok)
+                {
+                    okCount++;
+                }
+
+                results.Add(new
+                {
+                    index = results.Count,
+                    primary = results.Count == 0,
+                    masked = ApiKeyPool.Mask(key),
+                    ok = probe.Ok,
+                    status = probe.Status,
+                    message = probe.Message
+                });
+            }
+
+            _logger.Info("STRM Guard: 账号池自检 {0} - {1}/{2} 可用", source, okCount, keys.Length);
+
+            var summary = okCount == keys.Length
+                ? keys.Length + " 把 key 全部可用"
+                : "可用 " + okCount + " / " + keys.Length +
+                  (okCount == 0 ? "（全挂了，先修 key 再开账号池）" : "（不可用的会自动跳过）");
+
+            if (rotation.Count > 0)
+            {
+                summary += "；点测试时的轮询顺序：" + string.Join(" → ", rotation);
+            }
+            else
+            {
+                summary += "；当前所有 key 都在冷却，下一轮会退化成主 key 硬扛";
+            }
+
+            return new
+            {
+                ok = okCount > 0,
+                source,
+                enabled,
+                total = keys.Length,
+                available = okCount,
+                proxied = Proxy.OutboundProxy.ShouldProxy(PoolProbeUrl(source, "x")),
+                rotation,
+                results,
+                message = summary
+            };
+        }
+
+        private static string NormalizePoolSource(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return null;
+            }
+
+            var s = raw.Trim().ToLowerInvariant();
+            if (s == "tmdb" || s == "themoviedb")
+            {
+                return ApiKeyPool.TmdbSource;
+            }
+
+            if (s == "opensubtitles" || s == "opensub" || s == "subtitle")
+            {
+                return ApiKeyPool.OpenSubtitlesSource;
+            }
+
+            if (s == "fanart" || s == "fanart.tv")
+            {
+                return ApiKeyPool.FanartSource;
+            }
+
+            if (s == "omdb")
+            {
+                return ApiKeyPool.OmdbSource;
+            }
+
+            return null;
+        }
+
+        private static void PoolArgs(PluginConfiguration cfg, string source, out bool enabled, out string primary, out string extras)
+        {
+            if (source == ApiKeyPool.TmdbSource)
+            {
+                enabled = cfg.TmdbKeyPoolEnabled;
+                primary = cfg.TmdbApiKey;
+                extras = cfg.TmdbApiKeys;
+                return;
+            }
+
+            if (source == ApiKeyPool.OpenSubtitlesSource)
+            {
+                enabled = cfg.OpenSubtitlesKeyPoolEnabled;
+                primary = cfg.OpenSubtitlesApiKey;
+                extras = cfg.OpenSubtitlesApiKeys;
+                return;
+            }
+
+            if (source == ApiKeyPool.FanartSource)
+            {
+                enabled = cfg.FanartKeyPoolEnabled;
+                primary = cfg.FanartApiKey;
+                extras = cfg.FanartApiKeys;
+                return;
+            }
+
+            enabled = cfg.OmdbKeyPoolEnabled;
+            primary = cfg.OmdbApiKey;
+            extras = cfg.OmdbApiKeys;
+        }
+
+        /// <summary>自检用的最轻请求：TMDB 打 /configuration，Fanart 打固定片 id，OMDb 打固定 imdb id，OpenSub 打 /infos/user。</summary>
+        private static string PoolProbeUrl(string source, string key)
+        {
+            if (source == ApiKeyPool.OmdbSource)
+            {
+                return "https://www.omdbapi.com/?apikey=" + Uri.EscapeDataString(key) + "&i=tt0111161";
+            }
+
+            if (source == ApiKeyPool.OpenSubtitlesSource)
+            {
+                return "https://api.opensubtitles.com/api/v1/infos/user";
+            }
+
+            if (source == ApiKeyPool.FanartSource)
+            {
+                return "https://webservice.fanart.tv/v3/movies/550?api_key=" + Uri.EscapeDataString(key);
+            }
+
+            var baseUrl = Plugin.Settings.TmdbApiBase;
+            if (string.IsNullOrWhiteSpace(baseUrl))
+            {
+                baseUrl = "https://api.themoviedb.org/3";
+            }
+
+            baseUrl = baseUrl.Trim().TrimEnd('/');
+            if (!baseUrl.EndsWith("/3", StringComparison.Ordinal))
+            {
+                baseUrl += "/3";
+            }
+
+            return baseUrl + "/configuration?api_key=" + Uri.EscapeDataString(key);
+        }
+
+        private sealed class PoolProbeResult
+        {
+            public bool Ok;
+            public int Status;
+            public string Message;
+        }
+
+        private async Task<PoolProbeResult> ProbePoolKeyAsync(
+            string source, string key, StrmGuardRuntime runtime, CancellationToken cancellationToken)
+        {
+            var url = PoolProbeUrl(source, key);
+
+            var options = new HttpRequestOptions
+            {
+                Url = url,
+                TimeoutMs = 20000,
+                UserAgent = "STRM Guard v0.1.19",
+                AcceptHeader = "application/json",
+                EnableHttpCompression = true
+            };
+
+            if (source == ApiKeyPool.OpenSubtitlesSource)
+            {
+                options.RequestHeaders["Api-Key"] = key;
+                options.RequestHeaders["Accept"] = "application/json";
+            }
+
+            var result = new PoolProbeResult();
+            string body = null;
+
+            try
+            {
+                using (var response = await runtime.Governor
+                    .SendAsync(_httpClient, options, "GET", cancellationToken).ConfigureAwait(false))
+                {
+                    if (response == null)
+                    {
+                        result.Message = "不可用：空响应";
+                        return result;
+                    }
+
+                    result.Status = (int)response.StatusCode;
+
+                    if (response.Content != null)
+                    {
+                        using (var reader = new StreamReader(response.Content, Encoding.UTF8))
+                        {
+                            body = await reader.ReadToEndAsync().ConfigureAwait(false);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                result.Message = "不可用：请求失败 - " + ex.Message;
+                return result;
+            }
+
+            // OMDb 的坑：key 无效也返回 200，错误塞在 body 里
+            var invalidInBody = !string.IsNullOrWhiteSpace(body) &&
+                (body.IndexOf("Invalid API key", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 body.IndexOf("Request limit reached", StringComparison.OrdinalIgnoreCase) >= 0);
+
+            if (invalidInBody)
+            {
+                result.Status = 401;
+                result.Message = source == ApiKeyPool.OmdbSource
+                    ? "不可用：key 无效或当日配额已用尽（OMDb 把错误塞在 200 的 body 里）"
+                    : "不可用：key 无效（返回体里明确是 Invalid API key）";
+                return result;
+            }
+
+            if (result.Status >= 200 && result.Status < 300)
+            {
+                result.Ok = true;
+                result.Message = "可用";
+                return result;
+            }
+
+            var hint = result.Status == 401
+                ? "key 无效或已被删除"
+                : result.Status == 403
+                    ? "被拒绝（未登录 / 无权限 / 被风控）"
+                    : result.Status == 429
+                        ? "超配额（换 key 才有效）"
+                        : "HTTP " + result.Status;
+
+            var snippet = string.IsNullOrWhiteSpace(body)
+                ? ""
+                : body.Length > 140 ? body.Substring(0, 140) + "…" : body;
+
+            result.Message = "不可用：" + hint + (snippet.Length == 0 ? "" : "｜" + snippet);
+            return result;
+        }
+
+        public object Post(ApplyStrmGuardLibraryOptions request)
+        {            if (request == null)
             {
                 return new { ok = false, message = "缺少参数" };
             }
@@ -1183,6 +1593,33 @@ namespace StrmGuard.Api
             var affected = 0;
             var records = runtime.State.GetAll();
 
+            // 只重试失败条目：只清「真的失败过」的记录，成功的与「本地已有 NFO，跳过」的不动，
+            // 避免为了几十条脏名把整库 9000 多条重新排队、白烧 TMDB 配额。
+            if (what == "failed" || what == "scrape-failed")
+            {
+                var failed = 0;
+                foreach (var record in records)
+                {
+                    if (string.IsNullOrWhiteSpace(record.LastError))
+                    {
+                        continue;
+                    }
+
+                    if (record.LastError.IndexOf("跳过", StringComparison.Ordinal) >= 0)
+                    {
+                        continue;
+                    }
+
+                    record.LastScrapeUtcTicks = 0;
+                    record.LastError = null;
+                    failed++;
+                }
+
+                runtime.State.Save();
+                _logger.Info("STRM Guard: 重置 failed，重新排队 {0} 条失败记录", failed);
+                return new { ok = true, reset = "failed", affected = failed };
+            }
+
             foreach (var record in records)
             {
                 var touched = false;
@@ -1219,8 +1656,17 @@ namespace StrmGuard.Api
                 runtime.Governor.ResetBreakers();
             }
 
+            if (what == "all" || what == "keypool" || what == "keys")
+            {
+                ApiKeyPool.Reset(ApiKeyPool.TmdbSource);
+                ApiKeyPool.Reset(ApiKeyPool.OpenSubtitlesSource);
+                ApiKeyPool.Reset(ApiKeyPool.FanartSource);
+                ApiKeyPool.Reset(ApiKeyPool.OmdbSource);
+            }
+
             _logger.Info("STRM Guard: 重置 {0}，影响 {1} 条记录", what, affected);
             return new { ok = true, reset = what, affected };
         }
     }
 }
+

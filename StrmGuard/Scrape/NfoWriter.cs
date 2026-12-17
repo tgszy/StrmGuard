@@ -139,6 +139,106 @@ namespace StrmGuard.Scrape
         /// 多源聚合后的电影 NFO：写多评分、多 uniqueid、分级。
         /// Emby 认 &lt;ratings&gt; 里的子项做"多评分来源"，主 &lt;rating&gt; 只放一个（默认源）。
         /// </summary>
+        /// <summary>
+        /// 剧集级 tvshow.nfo（写在剧集根目录）。Emby 读它拿 tmdbid 与标题，
+        /// 海报另外由 ArtworkDownloader 落成 poster.jpg，两条腿都靠插件自己走代理。
+        /// </summary>
+        public static string BuildTvShowNfo(TmdbTv tv)
+        {
+            if (tv == null)
+            {
+                return null;
+            }
+
+            var sb = new StringBuilder();
+            var settings = new XmlWriterSettings
+            {
+                Indent = true,
+                IndentChars = "  ",
+                Encoding = new UTF8Encoding(false),
+                OmitXmlDeclaration = false
+            };
+
+            using (var writer = XmlWriter.Create(new Utf8StringWriter(sb), settings))
+            {
+                writer.WriteStartDocument();
+                writer.WriteStartElement("tvshow");
+
+                WriteElement(writer, "title", tv.name);
+                WriteElement(writer, "originaltitle", tv.original_name);
+                WriteElement(writer, "sorttitle", tv.name);
+                WriteElement(writer, "year", tv.Year.HasValue ? tv.Year.Value.ToString(CultureInfo.InvariantCulture) : "");
+                WriteElement(writer, "premiered", tv.first_air_date);
+                WriteElement(writer, "plot", tv.overview);
+                WriteElement(writer, "tagline", tv.tagline);
+                WriteElement(writer, "status", tv.status);
+
+                if (tv.number_of_seasons.HasValue && tv.number_of_seasons.Value > 0)
+                {
+                    WriteElement(writer, "season", tv.number_of_seasons.Value.ToString(CultureInfo.InvariantCulture));
+                }
+
+                if (tv.number_of_episodes.HasValue && tv.number_of_episodes.Value > 0)
+                {
+                    WriteElement(writer, "episode", tv.number_of_episodes.Value.ToString(CultureInfo.InvariantCulture));
+                }
+
+                if (tv.vote_average > 0)
+                {
+                    WriteElement(writer, "rating", tv.vote_average.ToString("0.0", CultureInfo.InvariantCulture));
+                    WriteElement(writer, "votes", tv.vote_count.ToString(CultureInfo.InvariantCulture));
+                }
+
+                if (tv.genres != null)
+                {
+                    foreach (var genre in tv.genres.Where(g => !string.IsNullOrWhiteSpace(g.name)))
+                    {
+                        WriteElement(writer, "genre", genre.name);
+                    }
+                }
+
+                if (tv.external_ids != null && !string.IsNullOrWhiteSpace(tv.external_ids.imdb_id))
+                {
+                    WriteElement(writer, "imdbid", tv.external_ids.imdb_id);
+                    WriteUniqueId(writer, "imdb", tv.external_ids.imdb_id);
+                }
+
+                if (tv.external_ids != null && !string.IsNullOrWhiteSpace(tv.external_ids.tvdb_id))
+                {
+                    WriteUniqueId(writer, "tvdb", tv.external_ids.tvdb_id);
+                }
+
+                if (tv.id > 0)
+                {
+                    WriteElement(writer, "tmdbid", tv.id.ToString(CultureInfo.InvariantCulture));
+                    WriteUniqueId(writer, "tmdb", tv.id.ToString(CultureInfo.InvariantCulture));
+                }
+
+                if (tv.credits != null && tv.credits.cast != null)
+                {
+                    foreach (var actor in tv.credits.cast.OrderBy(c => c.order).Take(15))
+                    {
+                        writer.WriteStartElement("actor");
+                        WriteElement(writer, "name", actor.name);
+                        WriteElement(writer, "role", actor.character);
+                        WriteElement(writer, "order", actor.order.ToString(CultureInfo.InvariantCulture));
+                        if (!string.IsNullOrWhiteSpace(actor.profile_path))
+                        {
+                            WriteElement(writer, "thumb", TmdbClient.ImageUrl("w185", actor.profile_path));
+                        }
+
+                        writer.WriteEndElement();
+                    }
+                }
+
+                WriteElement(writer, "language", tv.original_language);
+                writer.WriteEndElement();
+                writer.WriteEndDocument();
+            }
+
+            return sb.ToString();
+        }
+
         public static string BuildMovieNfo(MergedMovie movie)
         {
             if (movie == null)
@@ -357,6 +457,31 @@ namespace StrmGuard.Scrape
             }
 
             writer.WriteElementString(name, value);
+        }
+
+        /// <summary>把剧集级 NFO 写进剧集根目录（tvshow.nfo）；返回实际路径。</summary>
+        public static string WriteSeriesNfo(string seriesDir, string content, bool overwrite)
+        {
+            if (string.IsNullOrWhiteSpace(seriesDir) || string.IsNullOrWhiteSpace(content))
+            {
+                return null;
+            }
+
+            var path = Path.Combine(seriesDir, "tvshow.nfo");
+            try
+            {
+                if (!overwrite && File.Exists(path))
+                {
+                    return path;
+                }
+
+                File.WriteAllText(path, content, new UTF8Encoding(false));
+                return path;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
         }
 
         /// <summary>把 NFO 写到 strm 同目录；返回实际写入的文件路径。</summary>

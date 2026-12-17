@@ -1,20 +1,85 @@
 # STRM Guard — Emby Server 插件
 
 > 一个面向 **.strm 资源 / 网盘风控 / 入库 / 刮削 / 字幕 / 多版本 / 局域网代理 / 服务端调优** 的 Emby 插件。
-> 版本 0.1.18 ｜ 目标框架 netstandard2.0 ｜ 一套源码三目标编译
+> 版本 0.1.23 ｜ 目标框架 netstandard2.0 ｜ 一套源码三目标编译
 >
 > | 你的 Emby 版本 | 装哪个包 | 说明 |
 > |---|---|---|
-> | 4.10.1.0 / 4.10.2.0 / 4.10.3.0 | `StrmGuard-0.1.18-emby410.zip` | 按 4.10 SDK 编译，`OpenMediaSource` 带 `consumerId` 参数 |
-> | 4.9.1.x | `StrmGuard-0.1.18-emby49.zip` | 按 NuGet SDK 4.9.1.90 编译 |
-> | **4.9.0.x（含 4.9.0.38、xiaoya 版）** | **`StrmGuard-0.1.18-emby490.zip`** | 用服务端自带 4.9.0.38 程序集编译；装 emby49 会报 `Could not load MediaBrowser.Controller, Version=4.9.1.90` |
-> | 4.8.x | `StrmGuard-0.1.18-emby49.zip` | 能加载，但服务端体检里的连接数项会自动跳过 |
+> | 4.10.1.0 / 4.10.2.0 / 4.10.3.0 | `StrmGuard-0.1.23-emby410.zip` | 按 4.10 SDK 编译，`OpenMediaSource` 带 `consumerId` 参数 |
+> | 4.9.1.x | `StrmGuard-0.1.23-emby49.zip` | 按 NuGet SDK 4.9.1.90 编译 |
+> | **4.9.0.x（含 4.9.0.38、xiaoya 版）** | **`StrmGuard-0.1.23-emby490.zip`** | 用服务端自带 4.9.0.38 程序集编译；装 emby49 会报 `Could not load MediaBrowser.Controller, Version=4.9.1.90` |
+> | 4.8.x | `StrmGuard-0.1.23-emby49.zip` | 能加载，但服务端体检里的连接数项会自动跳过 |
 >
 > 三包内容完全一致，区别只在引用的 Emby 程序集版本。**插件必须平铺在 `plugins/` 根目录，Emby 不扫子目录。**
 
 ---
 
 ## 更新记录
+
+### 0.1.23
+
+主题：**剧集刮削范围与语言优先级、简介真正落进 Emby、刮削节奏按网盘给推荐值、字幕改用官方插件。**
+
+- **剧集刮削范围（多选）**：`ScrapeSeriesScopes`，可选 `noImage` 无图 / `noThumb` 无缩略图 /
+  `noOverview` 无简介 / `noZhOverview` 无中文简介 / `defaultEpisodeTitle` 默认集标题。
+  命中任意一项就进本轮，空值＝老行为（只刮没海报的）。默认 `noImage,noZhOverview`
+- **元数据刮削语言（有序多选）**：`ScrapeLanguages`，**勾选顺序就是优先级**，默认 `zh-CN,zh-TW,en-US`。
+  剧集详情按顺序逐个问 TMDB，取第一个有简介的结果，最终语言记进条目状态（`StrmRecord.Language`）；
+  电影详情的主语言取第一项、兜底语言取第二项
+- **简介写进 Emby 库**：以前只写 `tvshow.nfo`，后台详情页仍是空白（Emby 关着本地元数据保存）。
+  现在同时 `series.Overview` + `UpdateToRepository(MetadataEdit)`；老条目在跑任务时
+  **从本地 nfo 回填简介**（不联网、不花配额）。实测剧集库简介 15 → 92 部
+- **刮削节奏按网盘给推荐值**：`ScrapePerMinute` 默认 20 → **15**，`ScrapeSeriesPerRun` 默认 150 → **60**（40~60），
+  前端每个数值下面都写清「卡的是网盘图片下载，不是 TMDB」和换算方法
+- **字幕改成官方插件方案**：OpenSubtitles 区块改为「后台插件市场装 OpenSubtitles 插件 → 登录账户即可」，
+  插件自带的字幕下载（Api-Key / 账号 / key 池）整体折进「可选」里，不再当主路径
+- 修 4.10 编译：`InternalItemsQuery` 没有 `Fields` / `ParentId`，改用 `ParentIds` 与本地 nfo 兜底
+
+### 0.1.22
+
+主题：**只重试失败条目，别把整库标记清一遍。**
+
+- `ResetStrmGuardState` 新增 `What = failed | scrape-failed`：只清「`LastError` 非空且不含『跳过』」的记录，
+  把 `LastScrapeUtcTicks` 归零、`LastError` 清空，返回受影响条数（实测 288 条）
+- 前端「重试失败条目 + 立即刮削一轮」按钮放到「刮削源管理」页顶部；服务端体检页的重复按钮移除
+- 修两个真 bug：`StrmStateStore.Save()` 静默不落盘；未匹配到的条目无限重试（补 `LastScrapeUtcTicks`）
+
+### 0.1.21
+
+主题：**局域网代理的作用范围对齐神医助手：只给抓取器换 HttpClient，不碰播放；名字脏也能刮。**
+
+- 新增 `Proxy/ProviderProxy.cs`：用反射遍历 `ApplicationHost.GetExports<IMetadataProvider>()` /
+  `<IImageProvider>()` 与 `ProviderManager` 的 `_metadataProviders` / `ImageProviders`，
+  把类型链含 `MovieDbProviderBase` 的抓取器的 `HttpClient` 换掉（实测覆盖 13 个内置抓取器，
+  扫描 126 个）；`ProxyMode == Global` 时除内网外全走代理。启动 +30s / 90s / 180s 各补一次，
+  刮削任务开跑前再补一次（`ProviderProxyStartup`，`IServerEntryPoint`）
+- 影响：Emby **自带**的 TheMovieDb 刮削跟着复活（日志从 `Error in TheMovieDb` 变成正常 `MovieDb settings`），
+  但只作用于元数据 / 图片获取，**播放链路完全不经过插件**
+- 新增 `GET /StrmGuard/Proxy/Providers`（看打了几个抓取器）、`POST /StrmGuard/Proxy/Providers/Apply`
+- 新增 `Scrape/TitleResolver.cs`：文件名为空时回退父目录 1~4 级；`{tmdb-123}` / `[tmdbid=123]` / `tmdb-123`
+  提取为 tmdb id；清洗结尾年份、单字母前缀、尾部补充括号、emoji；最多 8 个候选
+- 电影条目名不可用时回退父目录名，并支持按 tmdb-id 直接命中
+
+### 0.1.20
+
+主题：**剧集（Series）这一层从来没刮过，补上。**
+
+- 新增 `TmdbClient.GetTvAsync` / `TmdbTv` / `TmdbExternalIds`、`NfoWriter.BuildTvShowNfo` / `WriteSeriesNfo`、
+  `StrmLibraryHelper.GetSeriesItems`、任务里的 `ScrapeSeriesAsync` / `ScrapeOneSeriesAsync` / `PickBestStrict`
+- 落地物：`tvshow.nfo` + `poster.jpg` / `fanart.jpg` / `clearlogo.png`，并写 Emby 图像表
+- 剧集名搜索做降级（去尾部年份、去开头单字母前缀、去尾部补充括号），最多 5 次
+- 效果：剧集库海报从 0 张到有图
+
+### 0.1.19
+
+主题：**多源 API Key 账号池轮询，等价于扩配额。**
+
+- 新增 `Core/ApiKeyPool.cs`：TMDB / OpenSubtitles / Fanart / OMDb 四个源，主 key + 备用 key（一行一个）轮询；
+  401 冷却 6 小时、403 冷却 30 分钟、429 冷却 2 分钟，按 key 记状态；`Mask` 只回显尾部
+- 四个客户端把 `api_key=` 改成占位并在 401 / 403 / 429 时换 key 重试
+- 新增 `GET /StrmGuard/KeyPool`（看池状态）、`POST /StrmGuard/KeyPool/Test`（逐把测可用性）
+- 前端每个源的 API 区块多一个**折叠开关**「账号池轮询（备用 Key · 扩展配额）」，
+  默认关闭，打开后才显示备用 key 输入框与测试按钮
 
 ### 0.1.18
 

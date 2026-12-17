@@ -93,7 +93,7 @@ namespace StrmGuard.Tasks
                 return;
             }
 
-            if (string.IsNullOrWhiteSpace(cfg.TmdbApiKey))
+            if (ApiKeyPool.Effective(cfg.TmdbKeyPoolEnabled, cfg.TmdbApiKey, cfg.TmdbApiKeys).Length == 0)
             {
                 _logger.Warn("STRM Guard: 未配置 TMDB API Key，海报补齐跳过");
                 return;

@@ -2,12 +2,17 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using MediaBrowser.Common.Net;
+using MediaBrowser.Common;
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.IO;
 using MediaBrowser.Model.Logging;
 using MediaBrowser.Model.Serialization;
@@ -30,6 +35,58 @@ namespace StrmGuard.Tasks
         private readonly IFileSystem _fileSystem;
         private readonly ILibraryManager _libraryManager;
         private readonly ISessionManager _sessionManager;
+        private readonly IItemRepository _itemRepository;
+        private readonly IApplicationHost _appHost;
+        private readonly IProviderManager _providerManager;
+
+        /// <summary>
+        /// 元数据刮削语言：按勾选顺序当优先级。搜索只用第一个；
+        /// 详情会按顺序问下去，取第一个有简介（overview 非空）的结果。
+        /// </summary>
+        public static List<string> Languages(PluginConfiguration cfg)
+        {
+            var list = (cfg == null ? "" : cfg.ScrapeLanguages ?? "")
+                .Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(s => s.Trim())
+                .Where(s => s.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (list.Count == 0 && cfg != null)
+            {
+                if (!string.IsNullOrWhiteSpace(cfg.TmdbLanguage)) { list.Add(cfg.TmdbLanguage.Trim()); }
+                if (!string.IsNullOrWhiteSpace(cfg.TmdbFallbackLanguage) &&
+                    !list.Contains(cfg.TmdbFallbackLanguage.Trim(), StringComparer.OrdinalIgnoreCase))
+                {
+                    list.Add(cfg.TmdbFallbackLanguage.Trim());
+                }
+            }
+
+            if (list.Count == 0) { list.Add("zh-CN"); }
+            return list;
+        }
+
+        private static string Lang(PluginConfiguration cfg)
+        {
+            return Languages(cfg)[0];
+        }
+
+        /// <summary>语言优先级里的第二选择，用作电影详情的兜底语言。</summary>
+        private static string FallbackLanguage(PluginConfiguration cfg)
+        {
+            var list = Languages(cfg);
+            return list.Count > 1 ? list[1] : (cfg.TmdbFallbackLanguage ?? "en-US");
+        }
+
+        private static string[] SeriesScopes(PluginConfiguration cfg)
+        {
+            return (cfg == null ? "" : cfg.ScrapeSeriesScopes ?? "")
+                .Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(s => s.Trim().ToLowerInvariant())
+                .Where(s => s.Length > 0)
+                .Distinct()
+                .ToArray();
+        }
 
         public StrmScrapeTask(
             ILogger logger,
@@ -37,7 +94,10 @@ namespace StrmGuard.Tasks
             IJsonSerializer jsonSerializer,
             IFileSystem fileSystem,
             ILibraryManager libraryManager,
-            ISessionManager sessionManager)
+            ISessionManager sessionManager,
+            IItemRepository itemRepository,
+            IApplicationHost appHost,
+            IProviderManager providerManager)
         {
             _logger = logger;
             _httpClient = httpClient;
@@ -45,6 +105,9 @@ namespace StrmGuard.Tasks
             _fileSystem = fileSystem;
             _libraryManager = libraryManager;
             _sessionManager = sessionManager;
+            _itemRepository = itemRepository;
+            _appHost = appHost;
+            _providerManager = providerManager;
         }
 
         public string Name
@@ -92,7 +155,7 @@ namespace StrmGuard.Tasks
                 return;
             }
 
-            if (string.IsNullOrWhiteSpace(cfg.TmdbApiKey))
+            if (ApiKeyPool.Effective(cfg.TmdbKeyPoolEnabled, cfg.TmdbApiKey, cfg.TmdbApiKeys).Length == 0)
             {
                 _logger.Warn("STRM Guard: 未配置 TMDB API Key，刮削跳过");
                 return;
@@ -107,6 +170,15 @@ namespace StrmGuard.Tasks
 
             var stateStore = runtime.State;
             var client = new TmdbClient(_httpClient, _jsonSerializer, _logger);
+
+            // 0.1.21：把「代理服务器」的作用范围铺到 Emby 内置抓取器（与神医助手同口径）。
+            // 之后 Emby 原生的 TheMovieDb 刮削（简介/演员/季海报）也会走代理，不再全是直连报错。
+            Proxy.ProviderProxy.Apply(_appHost, _providerManager, _logger, "scrape");
+
+            // ---- 0.1.20：剧集（Series）这一层先刮 ----
+            // Emby 自带的 TheMovieDb 抓取器在墙内直连不通（日志里全是 "Error in TheMovieDb"），
+            // 所以剧集海报/元数据只能由插件自己走代理取；Series 阶段用独立预算，不抢 strm 的名额。
+            await ScrapeSeriesAsync(client, cfg, stateStore, progress, cancellationToken).ConfigureAwait(false);
 
             var items = new List<MediaBrowser.Controller.Entities.BaseItem>();
             var localSkip = 0;
@@ -182,8 +254,11 @@ namespace StrmGuard.Tasks
                     }
                     else
                     {
-                        // 没搜到也记一次，避免每轮都去 TMDB 白跑；可通过配置页“重置刮削标记”重试
+                        // 没搜到也记一次，避免每轮都去 TMDB 白跑；可通过配置页“重置刮削标记”重试。
+                        // 0.1.19 起连「时间戳」一起落盘：否则这类命名解析不出来/中文名搜不到的条目
+                        // 每轮都会重新进队列，白烧配额（实测 193 条动漫单集一直重复请求）。
                         record.LastError = "TMDB 未匹配";
+                        record.LastScrapeUtcTicks = StrmRecord.Now;
                         stateStore.Save();
                     }
                 }
@@ -212,6 +287,493 @@ namespace StrmGuard.Tasks
             _logger.Info("STRM Guard: 刮削结束，处理 {0} 个", done);
         }
 
+        /// <summary>
+        /// 剧集是否落在「剧集刮削范围」内。多选时是「或」关系：命中任意一条就重刮。
+        /// 不选任何范围 = 沿用旧行为（只刮没有海报的剧集）。
+        /// </summary>
+        private bool SeriesInScope(BaseItem series, string[] scopes)
+        {
+            if (scopes == null || scopes.Length == 0)
+            {
+                scopes = new[] { "noimage" };
+            }
+
+            var dir = series.Path ?? "";
+            var images = series.ImageInfos ?? new ItemImageInfo[0];
+            var hasPoster = images.Any(i => i != null && i.Type == ImageType.Primary) ||
+                            (dir.Length > 0 && (File.Exists(Path.Combine(dir, "poster.jpg")) ||
+                                                File.Exists(Path.Combine(dir, "folder.jpg")) ||
+                                                File.Exists(Path.Combine(dir, "poster.png"))));
+            var hasThumb = images.Any(i => i != null && i.Type == ImageType.Thumb) ||
+                           (dir.Length > 0 && (File.Exists(Path.Combine(dir, "thumb.jpg")) ||
+                                               File.Exists(Path.Combine(dir, "landscape.jpg"))));
+            var overview = (series.Overview ?? "").Trim();
+            if (overview.Length == 0)
+            {
+                // 库查询默认不带 Overview，本地有 tvshow.nfo 时直接读 plot 兜底
+                overview = ReadNfoPlot(Path.Combine(dir, "tvshow.nfo"));
+            }
+            var hasOverview = overview.Length > 0;
+            var hasZhOverview = hasOverview && Regex.IsMatch(overview, "[\u4e00-\u9fff]");
+
+            foreach (var scope in scopes)
+            {
+                switch (scope)
+                {
+                    case "noimage":
+                        if (!hasPoster) { return true; }
+                        break;
+                    case "nothumb":
+                        if (!hasThumb) { return true; }
+                        break;
+                    case "nooverview":
+                        if (!hasOverview) { return true; }
+                        break;
+                    case "nozhoverview":
+                        if (!hasZhOverview) { return true; }
+                        break;
+                    case "defaultepisodetitle":
+                        if (HasDefaultEpisodeTitle(series)) { return true; }
+                        break;
+                    case "all":
+                        return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>库里没简介但本地 tvshow.nfo 有：直接把 plot 写回 Emby（不联网、不占配额）。</summary>
+        private bool BackfillOverviewFromNfo(BaseItem series)
+        {
+            try
+            {
+                if (series == null || series.InternalId <= 0) { return false; }
+                if (!string.IsNullOrWhiteSpace(series.Overview)) { return false; }
+                var dir = series.Path;
+                if (string.IsNullOrWhiteSpace(dir)) { return false; }
+                var plot = ReadNfoPlot(Path.Combine(dir, "tvshow.nfo"));
+                if (string.IsNullOrWhiteSpace(plot)) { return false; }
+                series.Overview = plot;
+                series.UpdateToRepository(ItemUpdateType.MetadataEdit);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _logger.Debug("STRM Guard: 简介回填失败 {0} - {1}", series.Path, ex.Message);
+                return false;
+            }
+        }
+
+        /// <summary>从本地 tvshow.nfo 里读 &lt;plot&gt;（库查询不带 Overview 时的兜底）。</summary>
+        private static string ReadNfoPlot(string path)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) { return ""; }
+
+                var text = File.ReadAllText(path);
+                var m = Regex.Match(text, @"<plot>\s*(.*?)\s*</plot>", RegexOptions.Singleline);
+                return m.Success ? m.Groups[1].Value.Trim() : "";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        /// <summary>该剧下的集标题还是默认值（Episode 1 / 第1集 / 等于文件名）时返回 true。</summary>
+        private bool HasDefaultEpisodeTitle(BaseItem series)
+        {
+            try
+            {
+                var episodes = _libraryManager.GetItemList(new InternalItemsQuery
+                {
+                    ParentIds = new[] { series.InternalId },
+                    Recursive = true,
+                    IncludeItemTypes = new[] { "Episode" },
+                    Limit = 3
+                });
+
+                foreach (var ep in episodes)
+                {
+                    if (ep == null) { continue; }
+
+                    var name = (ep.Name ?? "").Trim();
+                    if (name.Length == 0) { return true; }
+                    if (Regex.IsMatch(name, @"^(Episode|Ep|E)\s*\d+$", RegexOptions.IgnoreCase)) { return true; }
+                    if (Regex.IsMatch(name, @"^第?\s*\d+\s*[集话話]$")) { return true; }
+
+                    var stem = string.IsNullOrWhiteSpace(ep.Path)
+                        ? null
+                        : Path.GetFileNameWithoutExtension(ep.Path);
+                    if (stem != null && string.Equals(name, stem.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.Debug("STRM Guard: 判断默认集标题失败 {0} - {1}", series.Path, ex.Message);
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 剧集（Series）刮削：搜 TMDB → 写 tvshow.nfo → 下 poster/fanart → 直接记进库。
+        /// 单独一轮，上限 ScrapeSeriesPerRun（默认 60），失败/未匹配也落时间戳，不会每轮重复烧配额。
+        /// </summary>
+        private async Task ScrapeSeriesAsync(
+            TmdbClient client,
+            PluginConfiguration cfg,
+            StrmStateStore stateStore,
+            IProgress<double> progress,
+            CancellationToken cancellationToken)
+        {
+            List<BaseItem> all;
+            try
+            {
+                all = StrmLibraryHelper.GetSeriesItems(_libraryManager);
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn("STRM Guard: 取剧集列表失败 - {0}", ex.Message);
+                return;
+            }
+
+            if (all.Count == 0)
+            {
+                _logger.Info("STRM Guard: 没有剧集条目，跳过 Series 刮削");
+                return;
+            }
+
+            var todo = new List<BaseItem>();
+            var scopes = SeriesScopes(cfg);
+            var outOfScope = 0;
+            var backfilled = 0;
+
+            foreach (var series in all)
+            {
+                var rec = stateStore.Get(series.Path);
+                if (rec != null && rec.LastScrapeUtcTicks != 0)
+                {
+                    continue;
+                }
+
+                // 老条目只有 tvshow.nfo、Emby 库里简介是空的：直接把文件里的简介灌回库，不花 TMDB 配额
+                if (BackfillOverviewFromNfo(series)) { backfilled++; }
+
+                if (!SeriesInScope(series, scopes))
+                {
+                    outOfScope++;
+                    continue;
+                }
+
+                todo.Add(series);
+            }
+
+            if (backfilled > 0)
+            {
+                _logger.Info("STRM Guard: 从本地 tvshow.nfo 回填简介 {0} 部（Emby 后台之前是空的）", backfilled);
+            }
+
+            if (outOfScope > 0)
+            {
+                _logger.Info("STRM Guard: 剧集范围（{0}）排除 {1} 部（这些都不缺，不再重刮）",
+                    scopes.Length == 0 ? "无海报" : string.Join("+", scopes), outOfScope);
+            }
+
+            if (todo.Count == 0)
+            {
+                _logger.Info("STRM Guard: 剧集都处理过了（共 {0} 部）", all.Count);
+                return;
+            }
+
+            var cap = cfg.ScrapeSeriesPerRun < 1 ? 150 : cfg.ScrapeSeriesPerRun;
+            var batch = todo.Take(cap).ToList();
+            _logger.Info("STRM Guard: 待刮剧集 {0}/{1} 部，本轮 {2} 部", todo.Count, all.Count, batch.Count);
+
+            var perMinute = cfg.ScrapePerMinute < 1 ? 1 : cfg.ScrapePerMinute;
+            var intervalMs = (int)Math.Ceiling(60000.0 / perMinute);
+            var okCount = 0;
+            var done = 0;
+
+            foreach (var series in batch)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                var record = stateStore.GetOrAdd(series.Path);
+                try
+                {
+                    if (await ScrapeOneSeriesAsync(client, series, cfg, record, cancellationToken).ConfigureAwait(false))
+                    {
+                        okCount++;
+                    }
+                }
+                catch (RiskControlException ex)
+                {
+                    _logger.Warn("STRM Guard: 剧集刮削暂停（{0}）", ex.Message);
+                    stateStore.Save();
+                    break;
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    record.LastError = ex.Message;
+                    _logger.Warn("STRM Guard: 剧集刮削失败 {0} - {1}", series.Path, ex.Message);
+                }
+
+                stateStore.Save();
+                done++;
+                progress.Report(100.0 * done / batch.Count);
+                await Task.Delay(intervalMs, cancellationToken).ConfigureAwait(false);
+            }
+
+            stateStore.Save();
+            _logger.Info("STRM Guard: 剧集刮削结束，成功 {0}/{1} 部", okCount, done);
+        }
+
+        private async Task<bool> ScrapeOneSeriesAsync(
+            TmdbClient client,
+            BaseItem series,
+            PluginConfiguration cfg,
+            StrmRecord record,
+            CancellationToken cancellationToken)
+        {
+            var rawName = series.Name;
+            if (string.IsNullOrWhiteSpace(rawName))
+            {
+                record.LastError = "剧集名为空";
+                record.LastScrapeUtcTicks = StrmRecord.Now;
+                return false;
+            }
+
+            TmdbSearchItem pick = null;
+
+            // 0.1.21：剧集名同样支持 tmdb-id 与目录回退（C沧元图 / D大主宰2 / 春之舞.2026 这些脏名字）
+            var idInPath = TitleResolver.ExtractTmdbId(series.Path) ?? TitleResolver.ExtractTmdbId(rawName);
+            if (idInPath.HasValue)
+            {
+                var byIdInPath = await client.GetTvAsync(idInPath.Value, Lang(cfg), cancellationToken).ConfigureAwait(false);
+                if (byIdInPath != null)
+                {
+                    return await WriteSeriesAsync(series, byIdInPath, cfg, record, cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            foreach (var query in SeriesQueries(rawName, series.Path))
+            {
+                var hits = await client.SearchTvAsync(query, Lang(cfg), cancellationToken).ConfigureAwait(false);
+                pick = PickBestStrict(hits, query);
+                if (pick != null)
+                {
+                    _logger.Debug("STRM Guard: 剧集命中查询 «{0}»（{1}）", query, series.Path);
+                    break;
+                }
+            }
+
+            if (pick == null)
+            {
+                record.LastError = "TMDB 未匹配";
+                record.LastScrapeUtcTicks = StrmRecord.Now;
+                return false;
+            }
+
+            // 详情按「语言优先级」依次问：取第一个有简介的结果，避免中文没简介时整条空着
+            TmdbTv tv = null;
+            foreach (var lang in Languages(cfg))
+            {
+                tv = await client.GetTvAsync(pick.id, lang, cancellationToken).ConfigureAwait(false);
+                if (tv != null && !string.IsNullOrWhiteSpace(tv.overview))
+                {
+                    record.Language = lang;
+                    break;
+                }
+            }
+
+            if (tv == null)
+            {
+                record.LastError = "TMDB 详情为空";
+                record.LastScrapeUtcTicks = StrmRecord.Now;
+                return false;
+            }
+
+            return await WriteSeriesAsync(series, tv, cfg, record, cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>把剧集元数据与图写进剧集目录并推进 Emby（按 tmdb-id 命中和按名字搜索命中共用）。</summary>
+        private async Task<bool> WriteSeriesAsync(
+            BaseItem series,
+            TmdbTv tv,
+            PluginConfiguration cfg,
+            StrmRecord record,
+            CancellationToken cancellationToken)
+        {
+            var dir = series.Path;
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+            {
+                record.LastError = "剧集目录不存在";
+                record.LastScrapeUtcTicks = StrmRecord.Now;
+                return false;
+            }
+
+            if (cfg.WriteNfo)
+            {
+                var xml = NfoWriter.BuildTvShowNfo(tv);
+                NfoWriter.WriteSeriesNfo(dir, xml, cfg.OverwriteExistingNfo);
+            }
+
+            // 简介也要写进 Emby 库，只写 tvshow.nfo 的话后台详情页是空的（Emby 关着本地元数据保存）
+            var overviewChanged = false;
+            if (!string.IsNullOrWhiteSpace(tv.overview) &&
+                !string.Equals((series.Overview ?? "").Trim(), tv.overview.Trim(), StringComparison.Ordinal))
+            {
+                series.Overview = tv.overview.Trim();
+                overviewChanged = true;
+            }
+
+            var images = new List<ItemImageInfo>(series.ImageInfos ?? new ItemImageInfo[0]);
+
+            if (!string.IsNullOrWhiteSpace(tv.poster_path))
+            {
+                var posterPath = Path.Combine(dir, "poster.jpg");
+                var saved = await ArtworkDownloader.SaveAsync(
+                    _httpClient, _logger, TmdbClient.ImageUrl(cfg.PosterSize, tv.poster_path),
+                    posterPath, cfg.OverwriteExistingPoster, cancellationToken).ConfigureAwait(false);
+                if ((saved || File.Exists(posterPath)) && !images.Any(i => i != null && i.Type == ImageType.Primary))
+                {
+                    images.Add(NewImage(posterPath, ImageType.Primary));
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(tv.backdrop_path))
+            {
+                var fanartPath = Path.Combine(dir, "fanart.jpg");
+                var saved = await ArtworkDownloader.SaveAsync(
+                    _httpClient, _logger, TmdbClient.ImageUrl(cfg.BackdropSize, tv.backdrop_path),
+                    fanartPath, cfg.OverwriteExistingPoster, cancellationToken).ConfigureAwait(false);
+                if ((saved || File.Exists(fanartPath)) && !images.Any(i => i != null && i.Type == ImageType.Backdrop))
+                {
+                    images.Add(NewImage(fanartPath, ImageType.Backdrop));
+                }
+            }
+
+            if (images.Count > 0 && _itemRepository != null && series.InternalId > 0)
+            {
+                try
+                {
+                    _itemRepository.SaveImages(series.InternalId, images.ToArray());
+                    series.ImageInfos = images.ToArray();
+                    series.UpdateToRepository(overviewChanged ? ItemUpdateType.MetadataEdit : ItemUpdateType.ImageUpdate);
+                }
+                catch (Exception ex)
+                {
+                    _logger.Warn("STRM Guard: 剧集写图失败 {0} - {1}", series.Path, ex.Message);
+                }
+            }
+            else if (overviewChanged && series.InternalId > 0)
+            {
+                try
+                {
+                    series.UpdateToRepository(ItemUpdateType.MetadataEdit);
+                }
+                catch (Exception ex)
+                {
+                    _logger.Warn("STRM Guard: 剧集写简介失败 {0} - {1}", series.Path, ex.Message);
+                }
+            }
+
+            record.TmdbId = tv.id.ToString();
+            record.Status = "ok";
+            record.LastError = "";
+            record.LastScrapeUtcTicks = StrmRecord.Now;
+            return true;
+        }
+
+        /// <summary>
+        /// 剧集名的搜索查询：Emby 显示名 + 目录回退候选（0.1.21 起合并），
+        /// 常见脏尾巴（结尾年份、开头单字母前缀、尾部补充括号）都做降级。最多 5 次搜索。
+        /// </summary>
+        private static IEnumerable<string> SeriesQueries(string raw, string path)
+        {
+            var list = new List<string>();
+            var name = (raw ?? "").Trim();
+
+            if (name.Length > 0)
+            {
+                list.Add(name);
+
+                var noYear = Regex.Replace(name, @"[\.\s\-_]*[\(（]?\d{4}[\)）]?$", "").Trim();
+                if (noYear.Length > 1 && noYear != name)
+                {
+                    list.Add(noYear);
+                }
+
+                var baseName = noYear.Length > 1 ? noYear : name;
+                var noPrefix = Regex.Replace(baseName, @"^[A-Za-z](?=[^\x00-\x7F])", "").Trim();
+                if (noPrefix.Length > 1 && !list.Contains(noPrefix))
+                {
+                    list.Add(noPrefix);
+                }
+            }
+
+            foreach (var candidate in TitleResolver.Resolve(path))
+            {
+                if (candidate.Title.Length > 1 && !list.Contains(candidate.Title))
+                {
+                    list.Add(candidate.Title);
+                }
+            }
+
+            return list.Take(5).ToList();
+        }
+
+        /// <summary>剧集匹配只认「完全一样」或「互相包含」，拿 popularity 兜底会把不相干的剧挂错海报。</summary>
+        private static TmdbSearchItem PickBestStrict(List<TmdbSearchItem> candidates, string wantedTitle)
+        {
+            if (candidates == null || candidates.Count == 0)
+            {
+                return null;
+            }
+
+            var normalized = Normalize(wantedTitle);
+            if (normalized.Length == 0)
+            {
+                return null;
+            }
+
+            var exact = candidates.FirstOrDefault(c => Normalize(c.DisplayTitle) == normalized);
+            if (exact != null)
+            {
+                return exact;
+            }
+
+            return candidates
+                .Where(c => Normalize(c.DisplayTitle).Contains(normalized) || normalized.Contains(Normalize(c.DisplayTitle)))
+                .OrderByDescending(c => c.popularity)
+                .FirstOrDefault();
+        }
+
+        private static ItemImageInfo NewImage(string path, ImageType type)
+        {
+            return new ItemImageInfo
+            {
+                Path = path,
+                Type = type,
+                DateModified = DateTimeOffset.UtcNow,
+                Width = 0,
+                Height = 0
+            };
+        }
+
         private async Task<bool> ScrapeOneAsync(
             TmdbClient client,
             MediaBrowser.Controller.Entities.BaseItem item,
@@ -220,23 +782,73 @@ namespace StrmGuard.Tasks
             CancellationToken cancellationToken)
         {
             var parsed = NameParser.Parse(item.Path);
-            if (string.IsNullOrWhiteSpace(parsed.Title))
+
+            // 0.1.21：候选标题不再只认文件名 —— 文件名不可用（[01]、[4K]、138_4K…）时逐级回退父目录，
+            // 任何一级写了 {tmdb-123} / [tmdbid=123] 就直接按 id 取详情，不搜索、不猜。
+            var candidates = TitleResolver.Resolve(item.Path);
+            if (candidates.Count == 0)
             {
+                record.LastError = "标题不可用（文件名与父目录都解析不出片名）";
                 return false;
             }
 
             if (parsed.IsEpisode)
             {
-                var shows = await client.SearchTvAsync(parsed.Title, cfg.TmdbLanguage, cancellationToken).ConfigureAwait(false);
-                var show = PickBest(shows, parsed.Title);
-                if (show == null)
+                var idCandidate = candidates.FirstOrDefault(c => c.TmdbId.HasValue);
+
+                int showId;
+                string showTitle;
+                string showDate;
+
+                if (idCandidate != null)
                 {
-                    return false;
+                    var byId = await client.GetTvAsync(idCandidate.TmdbId.Value, Lang(cfg), cancellationToken)
+                        .ConfigureAwait(false);
+                    if (byId == null)
+                    {
+                        return false;
+                    }
+
+                    showId = byId.id;
+                    showTitle = byId.name;
+                    showDate = byId.first_air_date;
+                }
+                else
+                {
+                    TmdbSearchItem show = null;
+                    var searched = 0;
+                    foreach (var cand in candidates)
+                    {
+                        if (searched >= 4)
+                        {
+                            break;
+                        }
+
+                        var shows = await client.SearchTvAsync(cand.Title, Lang(cfg), cancellationToken)
+                            .ConfigureAwait(false);
+                        searched++;
+
+                        show = PickBestStrict(shows, cand.Title) ?? PickBest(shows, cand.Title);
+                        if (show != null)
+                        {
+                            _logger.Debug("STRM Guard: 剧集命中候选 {0}（{1}）", cand, item.Path);
+                            break;
+                        }
+                    }
+
+                    if (show == null)
+                    {
+                        return false;
+                    }
+
+                    showId = show.id;
+                    showTitle = show.DisplayTitle;
+                    showDate = show.DisplayDate;
                 }
 
                 var season = parsed.Season ?? 1;
                 var episode = parsed.Episode ?? 1;
-                var detail = await client.GetEpisodeAsync(show.id, season, episode, cfg.TmdbLanguage, cancellationToken)
+                var detail = await client.GetEpisodeAsync(showId, season, episode, Lang(cfg), cancellationToken)
                     .ConfigureAwait(false);
 
                 if (detail == null)
@@ -247,45 +859,96 @@ namespace StrmGuard.Tasks
                 if (cfg.WriteNfo)
                 {
                     int? year = null;
-                    if (!string.IsNullOrWhiteSpace(show.DisplayDate) && show.DisplayDate.Length >= 4)
+                    if (!string.IsNullOrWhiteSpace(showDate) && showDate.Length >= 4)
                     {
                         int y;
-                        if (int.TryParse(show.DisplayDate.Substring(0, 4), out y))
+                        if (int.TryParse(showDate.Substring(0, 4), out y))
                         {
                             year = y;
                         }
                     }
 
-                    var xml = NfoWriter.BuildEpisodeNfo(show.DisplayTitle, year, detail);
+                    var xml = NfoWriter.BuildEpisodeNfo(showTitle, year, detail);
                     NfoWriter.WriteSiblingNfo(item.Path, xml, cfg.OverwriteExistingNfo, false);
                 }
 
-                record.TmdbId = show.id.ToString();
+                record.TmdbId = showId.ToString();
                 record.Status = "ok";
                 return true;
             }
 
-            var movies = await client.SearchMovieAsync(parsed.Title, parsed.Year, cfg.TmdbLanguage, cancellationToken)
-                .ConfigureAwait(false);
+            TmdbMovie movieDetail = null;
+            var chosenTitle = candidates[0].Title;
+            int? chosenYear = candidates[0].Year;
 
-            if ((movies == null || movies.Count == 0) && parsed.Year.HasValue)
+            var movieIdCandidate = candidates.FirstOrDefault(c => c.TmdbId.HasValue);
+            if (movieIdCandidate != null)
             {
-                movies = await client.SearchMovieAsync(parsed.Title, null, cfg.TmdbLanguage, cancellationToken)
-                    .ConfigureAwait(false);
+                movieDetail = await client.GetMovieAsync(movieIdCandidate.TmdbId.Value, Lang(cfg),
+                    FallbackLanguage(cfg), cancellationToken).ConfigureAwait(false);
+
+                if (movieDetail != null)
+                {
+                    _logger.Debug("STRM Guard: 电影按 tmdb-id 命中 {0}（{1}）", movieIdCandidate.TmdbId, item.Path);
+                }
             }
 
-            var movie = PickBest(movies, parsed.Title);
-            if (movie == null)
+            if (movieDetail == null)
             {
-                return false;
-            }
+                // 单条目最多 4 次 TMDB 搜索：够覆盖「文件名 → 父目录 → 更上一层」，又不至于把配额烧穿。
+                var searched = 0;
+                foreach (var cand in candidates)
+                {
+                    if (searched >= 4)
+                    {
+                        break;
+                    }
 
-            var movieDetail = await client.GetMovieAsync(movie.id, cfg.TmdbLanguage, cfg.TmdbFallbackLanguage, cancellationToken)
-                .ConfigureAwait(false);
+                    var queryYear = cand.Year ?? parsed.Year;
+                    var movies = await client.SearchMovieAsync(cand.Title, queryYear, Lang(cfg), cancellationToken)
+                        .ConfigureAwait(false);
+                    searched++;
+
+                    if ((movies == null || movies.Count == 0) && queryYear.HasValue && searched < 4)
+                    {
+                        movies = await client.SearchMovieAsync(cand.Title, null, Lang(cfg), cancellationToken)
+                            .ConfigureAwait(false);
+                        searched++;
+                    }
+
+                    var hit = PickBest(movies, cand.Title);
+                    if (hit == null)
+                    {
+                        continue;
+                    }
+
+                    movieDetail = await client.GetMovieAsync(hit.id, Lang(cfg), FallbackLanguage(cfg),
+                        cancellationToken).ConfigureAwait(false);
+
+                    if (movieDetail != null)
+                    {
+                        chosenTitle = cand.Title;
+                        chosenYear = cand.Year ?? queryYear;
+                        _logger.Debug("STRM Guard: 电影命中候选 {0}（{1}）", cand, item.Path);
+                        break;
+                    }
+                }
+            }
 
             if (movieDetail == null)
             {
                 return false;
+            }
+
+            if (!string.Equals(chosenTitle, parsed.Title, StringComparison.OrdinalIgnoreCase))
+            {
+                // 豆瓣/OMDb 仍按「真正用来搜索的那个标题」走，避免拿 [01] 去查豆瓣
+                parsed = new ParsedName
+                {
+                    Title = chosenTitle,
+                    Year = chosenYear ?? parsed.Year,
+                    IsEpisode = false
+                };
             }
 
             // ── v0.3 多源聚合：TMDB 打底，豆瓣补中文评分/简介，OMDb 补 IMDb 评分，Fanart.tv 补 logo ──
@@ -374,7 +1037,7 @@ namespace StrmGuard.Tasks
 
         private async Task<OmdbMovie> TryOmdbAsync(TmdbMovie movie, ParsedName parsed, PluginConfiguration cfg, CancellationToken cancellationToken)
         {
-            if (!cfg.EnableOmdb || string.IsNullOrWhiteSpace(cfg.OmdbApiKey))
+            if (!cfg.EnableOmdb || ApiKeyPool.Effective(cfg.OmdbKeyPoolEnabled, cfg.OmdbApiKey, cfg.OmdbApiKeys).Length == 0)
             {
                 return null;
             }
@@ -402,7 +1065,7 @@ namespace StrmGuard.Tasks
 
         private async Task<FanartResult> TryFanartAsync(TmdbMovie movie, PluginConfiguration cfg, CancellationToken cancellationToken)
         {
-            if (!cfg.EnableFanart || string.IsNullOrWhiteSpace(cfg.FanartApiKey) || movie == null || movie.id <= 0)
+            if (!cfg.EnableFanart || ApiKeyPool.Effective(cfg.FanartKeyPoolEnabled, cfg.FanartApiKey, cfg.FanartApiKeys).Length == 0 || movie == null || movie.id <= 0)
             {
                 return null;
             }
@@ -597,3 +1260,5 @@ namespace StrmGuard.Tasks
         }
     }
 }
+
+

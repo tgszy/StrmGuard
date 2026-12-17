@@ -76,8 +76,9 @@ namespace StrmGuard.Scrape
 
         public async Task<List<TmdbSearchItem>> SearchMovieAsync(string query, int? year, string language, CancellationToken cancellationToken)
         {
-            var url = string.Format("{0}/search/movie?api_key={1}&query={2}&language={3}&include_adult=false",
-                BaseUrl, Uri.EscapeDataString(Plugin.Settings.TmdbApiKey), Uri.EscapeDataString(query ?? ""), Uri.EscapeDataString(language ?? "zh-CN"));
+            // {key} 是占位符，真正的 key 在 GetStringAsync 里按账号池轮询填进去
+            var url = BaseUrl + "/search/movie?api_key={key}&query=" + Uri.EscapeDataString(query ?? "") +
+                "&language=" + Uri.EscapeDataString(language ?? "zh-CN") + "&include_adult=false";
 
             if (year.HasValue)
             {
@@ -91,8 +92,8 @@ namespace StrmGuard.Scrape
 
         public async Task<List<TmdbSearchItem>> SearchTvAsync(string query, string language, CancellationToken cancellationToken)
         {
-            var url = string.Format("{0}/search/tv?api_key={1}&query={2}&language={3}",
-                BaseUrl, Uri.EscapeDataString(Plugin.Settings.TmdbApiKey), Uri.EscapeDataString(query ?? ""), Uri.EscapeDataString(language ?? "zh-CN"));
+            var url = BaseUrl + "/search/tv?api_key={key}&query=" + Uri.EscapeDataString(query ?? "") +
+                "&language=" + Uri.EscapeDataString(language ?? "zh-CN");
 
             var body = await GetStringAsync(url, cancellationToken).ConfigureAwait(false);
             var response = SafeDeserialize<TmdbSearchResponse>(body);
@@ -129,24 +130,95 @@ namespace StrmGuard.Scrape
 
         private async Task<TmdbMovie> GetMovieRawAsync(int id, string language, CancellationToken cancellationToken)
         {
-            var url = string.Format("{0}/movie/{1}?api_key={2}&language={3}&append_to_response=credits",
-                BaseUrl, id, Uri.EscapeDataString(Plugin.Settings.TmdbApiKey), Uri.EscapeDataString(language ?? "zh-CN"));
+            var url = BaseUrl + "/movie/" + id + "?api_key={key}&language=" +
+                Uri.EscapeDataString(language ?? "zh-CN") + "&append_to_response=credits";
 
             var body = await GetStringAsync(url, cancellationToken).ConfigureAwait(false);
             return SafeDeserialize<TmdbMovie>(body);
         }
 
+        /// <summary>
+        /// 剧集（Series）详情。0.1.20 新增：Emby 自带的 TheMovieDb 抓取器在墙内直连不通，
+        /// 剧集海报只能由插件自己取（走插件的出站代理 + TMDB Key）。
+        /// </summary>
+        public async Task<TmdbTv> GetTvAsync(int id, string language, CancellationToken cancellationToken)
+        {
+            var url = BaseUrl + "/tv/" + id + "?api_key={key}&language=" +
+                Uri.EscapeDataString(language ?? "zh-CN") + "&append_to_response=credits,external_ids";
+
+            var body = await GetStringAsync(url, cancellationToken).ConfigureAwait(false);
+            return SafeDeserialize<TmdbTv>(body);
+        }
+
         public async Task<TmdbEpisode> GetEpisodeAsync(int tvId, int season, int episode, string language, CancellationToken cancellationToken)
         {
-            var url = string.Format("{0}/tv/{1}/season/{2}/episode/{3}?api_key={4}&language={5}&append_to_response=credits",
-                BaseUrl, tvId, season, episode,
-                Uri.EscapeDataString(Plugin.Settings.TmdbApiKey), Uri.EscapeDataString(language ?? "zh-CN"));
+            var url = BaseUrl + "/tv/" + tvId + "/season/" + season + "/episode/" + episode +
+                "?api_key={key}&language=" + Uri.EscapeDataString(language ?? "zh-CN") + "&append_to_response=credits";
 
             var body = await GetStringAsync(url, cancellationToken).ConfigureAwait(false);
             return SafeDeserialize<TmdbEpisode>(body);
         }
 
+        private sealed class Fetched
+        {
+            public string Body;
+            public int Status;
+        }
+
+        /// <summary>
+        /// 所有 TMDB 请求的唯一出口。URL 里的 {key} 按账号池轮询填充；
+        /// 遇到 401/403/429 就把这把 key 记成冷却、立刻换下一把重试（最多 3 把）。
+        /// 账号池没开时只有主 key，行为与旧版一致。
+        /// </summary>
         public async Task<string> GetStringAsync(string url, CancellationToken cancellationToken)
+        {
+            var cfg = Plugin.Settings;
+            var keyed = url != null && url.IndexOf("{key}", StringComparison.Ordinal) >= 0;
+
+            var attempts = 1;
+            if (keyed && cfg.TmdbKeyPoolEnabled)
+            {
+                attempts = Math.Min(3, Math.Max(1, ApiKeyPool.Effective(true, cfg.TmdbApiKey, cfg.TmdbApiKeys).Length));
+            }
+
+            Fetched last = null;
+
+            for (var i = 0; i < attempts; i++)
+            {
+                string key = null;
+                var requestUrl = url;
+
+                if (keyed)
+                {
+                    key = ApiKeyPool.Next(ApiKeyPool.TmdbSource, cfg.TmdbKeyPoolEnabled, cfg.TmdbApiKey, cfg.TmdbApiKeys);
+                    if (string.IsNullOrWhiteSpace(key))
+                    {
+                        return null;
+                    }
+
+                    requestUrl = url.Replace("{key}", Uri.EscapeDataString(key));
+                }
+
+                last = await SendOnceAsync(requestUrl, cancellationToken).ConfigureAwait(false);
+
+                var rejected = last != null && (last.Status == 401 || last.Status == 403 || last.Status == 429);
+                if (keyed && rejected)
+                {
+                    ApiKeyPool.Report(ApiKeyPool.TmdbSource, key, last.Status, "TMDB HTTP " + last.Status);
+                    _logger.Warn("STRM Guard: TMDB key {0} 返回 {1}，换下一把", ApiKeyPool.Mask(key), last.Status);
+                }
+
+                // 没启用账号池，或不是 key 的问题（404/500/超时），直接返回，别拿别的 key 重试
+                if (!keyed || !cfg.TmdbKeyPoolEnabled || !rejected)
+                {
+                    break;
+                }
+            }
+
+            return last == null ? null : last.Body;
+        }
+
+        private async Task<Fetched> SendOnceAsync(string url, CancellationToken cancellationToken)
         {
             var options = new HttpRequestOptions
             {
@@ -159,14 +231,20 @@ namespace StrmGuard.Scrape
 
             using (var response = await _governor.SendAsync(_http, options, "GET", cancellationToken).ConfigureAwait(false))
             {
-                if (response == null || response.Content == null)
+                if (response == null)
                 {
-                    return null;
+                    return new Fetched { Body = null, Status = 0 };
+                }
+
+                var status = (int)response.StatusCode;
+                if (response.Content == null)
+                {
+                    return new Fetched { Body = null, Status = status };
                 }
 
                 using (var reader = new StreamReader(response.Content, Encoding.UTF8))
                 {
-                    return await reader.ReadToEndAsync().ConfigureAwait(false);
+                    return new Fetched { Body = await reader.ReadToEndAsync().ConfigureAwait(false), Status = status };
                 }
             }
         }
@@ -294,6 +372,49 @@ namespace StrmGuard.Scrape
                 return int.TryParse(release_date.Substring(0, 4), out year) ? (int?)year : null;
             }
         }
+    }
+
+    /// <summary>TMDB 的 /tv/{id} 返回体（只保留用得到的字段）。</summary>
+    public class TmdbTv
+    {
+        public int id { get; set; }
+        public string name { get; set; }
+        public string original_name { get; set; }
+        public string overview { get; set; }
+        public string tagline { get; set; }
+        public string first_air_date { get; set; }
+        public string status { get; set; }
+        public string original_language { get; set; }
+        public int? number_of_seasons { get; set; }
+        public int? number_of_episodes { get; set; }
+        public double vote_average { get; set; }
+        public int vote_count { get; set; }
+        public string poster_path { get; set; }
+        public string backdrop_path { get; set; }
+        public List<TmdbGenre> genres { get; set; }
+        public TmdbCredits credits { get; set; }
+        public TmdbExternalIds external_ids { get; set; }
+
+        public int? Year
+        {
+            get
+            {
+                if (string.IsNullOrWhiteSpace(first_air_date) || first_air_date.Length < 4)
+                {
+                    return null;
+                }
+
+                int year;
+                return int.TryParse(first_air_date.Substring(0, 4), out year) ? (int?)year : null;
+            }
+        }
+    }
+
+    public class TmdbExternalIds
+    {
+        public string imdb_id { get; set; }
+        public string tvdb_id { get; set; }
+        public string tvrage_id { get; set; }
     }
 
     public class TmdbEpisode

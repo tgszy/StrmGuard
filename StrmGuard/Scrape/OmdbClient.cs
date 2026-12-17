@@ -31,10 +31,16 @@ namespace StrmGuard.Scrape
             _governor = StrmGuardRuntime.Current.Governor;
         }
 
+        /// <summary>
+        /// 按 imdb id 或片名+年份查。开了账号池就轮询 OmdbApiKey + OmdbApiKeys。
+        /// 注意 OMDb 的坑：key 无效时 HTTP 仍是 200，body 里是 {"Response":"False","Error":"Invalid API key!"}，
+        /// 所以这种也要当 401 处理并换下一把。
+        /// </summary>
         public async Task<OmdbMovie> GetAsync(string imdbId, string title, int? year, CancellationToken cancellationToken)
         {
-            var key = Plugin.Settings.OmdbApiKey;
-            if (string.IsNullOrWhiteSpace(key))
+            var cfg = Plugin.Settings;
+            var keys = ApiKeyPool.Effective(cfg.OmdbKeyPoolEnabled, cfg.OmdbApiKey, cfg.OmdbApiKeys);
+            if (keys.Length == 0)
             {
                 return null;
             }
@@ -57,56 +63,93 @@ namespace StrmGuard.Scrape
                 return null;
             }
 
-            var url = BaseUrl + "?apikey=" + Uri.EscapeDataString(key) + "&" + query + "&plot=short&r=json";
+            var attempts = cfg.OmdbKeyPoolEnabled ? Math.Min(3, keys.Length) : 1;
 
-            var options = new HttpRequestOptions
+            for (var i = 0; i < attempts; i++)
             {
-                Url = url,
-                TimeoutMs = 15000,
-                AcceptHeader = "application/json",
-                UserAgent = "StrmGuard/0.3 (Emby plugin)",
-                EnableHttpCompression = true
-            };
-
-            try
-            {
-                using (var response = await _governor.SendAsync(_http, options, "GET", cancellationToken).ConfigureAwait(false))
+                var key = ApiKeyPool.Next(ApiKeyPool.OmdbSource, cfg.OmdbKeyPoolEnabled, cfg.OmdbApiKey, cfg.OmdbApiKeys);
+                if (string.IsNullOrWhiteSpace(key))
                 {
-                    if (response == null || response.Content == null)
-                    {
-                        return null;
-                    }
-
-                    string body;
-                    using (var reader = new StreamReader(response.Content, Encoding.UTF8))
-                    {
-                        body = await reader.ReadToEndAsync().ConfigureAwait(false);
-                    }
-
-                    if (string.IsNullOrWhiteSpace(body))
-                    {
-                        return null;
-                    }
-
-                    var movie = _json.DeserializeFromString<OmdbMovie>(body);
-                    if (movie == null || string.Equals(movie.Response, "False", StringComparison.OrdinalIgnoreCase))
-                    {
-                        _logger.Debug("STRM Guard: OMDb 未命中 {0}", title);
-                        return null;
-                    }
-
-                    return movie;
+                    return null;
                 }
+
+                var url = BaseUrl + "?apikey=" + Uri.EscapeDataString(key) + "&" + query + "&plot=short&r=json";
+
+                string body;
+                var status = 0;
+
+                try
+                {
+                    var options = new HttpRequestOptions
+                    {
+                        Url = url,
+                        TimeoutMs = 15000,
+                        AcceptHeader = "application/json",
+                        UserAgent = "StrmGuard/0.3 (Emby plugin)",
+                        EnableHttpCompression = true
+                    };
+
+                    using (var response = await _governor.SendAsync(_http, options, "GET", cancellationToken).ConfigureAwait(false))
+                    {
+                        if (response == null || response.Content == null)
+                        {
+                            return null;
+                        }
+
+                        status = (int)response.StatusCode;
+                        using (var reader = new StreamReader(response.Content, Encoding.UTF8))
+                        {
+                            body = await reader.ReadToEndAsync().ConfigureAwait(false);
+                        }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    return null;
+                }
+                catch (RiskControlException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _logger.Debug("STRM Guard: OMDb 请求失败 - {0}", ex.Message);
+                    return null;
+                }
+
+                if (status == 401 || status == 403 || status == 429)
+                {
+                    ApiKeyPool.Report(ApiKeyPool.OmdbSource, key, status, "OMDb HTTP " + status);
+                    _logger.Warn("STRM Guard: OMDb key {0} 返回 {1}，换下一把", ApiKeyPool.Mask(key), status);
+                    continue;
+                }
+
+                if (status != 200 || string.IsNullOrWhiteSpace(body))
+                {
+                    return null;
+                }
+
+                var movie = _json.DeserializeFromString<OmdbMovie>(body);
+                if (movie != null && string.Equals(movie.Response, "False", StringComparison.OrdinalIgnoreCase))
+                {
+                    // OMDb 把「key 无效 / 配额用尽」都塞在 200 的 body 里
+                    var invalidKey = body.IndexOf("Invalid API key", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     body.IndexOf("Request limit reached", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (invalidKey)
+                    {
+                        ApiKeyPool.Report(ApiKeyPool.OmdbSource, key, 401, "OMDb 返回 key 无效/超限");
+                        _logger.Warn("STRM Guard: OMDb key {0} 无效或超限，换下一把", ApiKeyPool.Mask(key));
+                        continue;
+                    }
+
+                    _logger.Debug("STRM Guard: OMDb 未命中 {0}", title);
+                    return null;
+                }
+
+                return movie;
             }
-            catch (OperationCanceledException)
-            {
-                return null;
-            }
-            catch (Exception ex)
-            {
-                _logger.Debug("STRM Guard: OMDb 请求失败 - {0}", ex.Message);
-                return null;
-            }
+
+            return null;
         }
     }
 

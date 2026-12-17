@@ -115,10 +115,37 @@ namespace StrmGuard
         public bool DownloadImages { get; set; } = true;
         public bool OverwriteExistingNfo { get; set; } = false;
         public bool OverwriteExistingPoster { get; set; } = false;
-        public int ScrapePerMinute { get; set; } = 20;
+        /// <summary>
+        /// 每分钟刮多少条（TMDB 请求 + 图片下载合并计）。
+        /// 网盘库的瓶颈不在 TMDB 而在「图片要从网盘/CDN 拉下来」，所以推荐 10~15；
+        /// 调到 30 以上只在 TMDB 直连很快、且目录是本地盘时才安全。
+        /// </summary>
+        public int ScrapePerMinute { get; set; } = 15;
 
         /// <summary>每轮最多刮多少条。0/负数按 200 处理；首次全库回填可临时调大（如 800）。</summary>
         public int ScrapeMaxPerRun { get; set; } = 200;             // TMDB 限制约 50 req/s，这里保守
+
+        /// <summary>
+        /// 每轮最多刮多少部「剧集」（Series，不是单集）。0/负数按 60 处理。
+        /// 剧集这一步会同时写 tvshow.nfo + poster.jpg + fanart.jpg，是海报的主要来源。
+        /// 网盘场景推荐 40~60：一部剧要下 2 张图（海报+背景），60 部就是 120 次图片下载。
+        /// </summary>
+        public int ScrapeSeriesPerRun { get; set; } = 60;
+
+        /// <summary>
+        /// 剧集刮削范围（多选，逗号分隔）：只有命中所选特征的剧集才会被重新刮。
+        /// 空 = 沿用旧行为（只刮没有主图 poster 的剧集）。
+        /// 可选值：noImage（无海报）/ noThumb（无缩略图）/ noOverview（无简介）/
+        ///        noZhOverview（无中文简介）/ defaultEpisodeTitle（集标题还是默认的 S01E01 之类）。
+        /// </summary>
+        public string ScrapeSeriesScopes { get; set; } = "noImage,noZhOverview";
+
+        /// <summary>
+        /// 元数据刮削语言，逗号分隔，**顺序即优先级**（勾选顺序）。
+        /// 搜索用第一个；详情按顺序问，取第一个有简介（overview 非空）的结果。
+        /// 默认 zh-CN → zh-TW → en-US。
+        /// </summary>
+        public string ScrapeLanguages { get; set; } = "zh-CN,zh-TW,en-US";
 
         /// <summary>本地已有 NFO 的条目直接跳过，不重复刮（换库/搬目录后也不会整库重刮）。</summary>
         public bool ScrapeSkipLocalNfo { get; set; } = true;
@@ -148,11 +175,35 @@ namespace StrmGuard
         public bool OutboundProxyEnabled { get; set; } = false;
         /// <summary>代理地址，例如 http://192.168.0.111:20171（clash/v2ray 的 mixed 端口用 http:// 前缀即可）。</summary>
         public string OutboundProxyUrl { get; set; } = "";
-        /// <summary>生效方式：whitelist=只走下面列出的域名（推荐）；all=除内网外全走。</summary>
-        public string OutboundProxyMode { get; set; } = "whitelist";
+        /// <summary>
+        /// 生效方式（与神医助手同口径）：all=全局，除内网/环回外的所有出站请求都走代理（默认）；
+        /// whitelist=只有 <see cref="OutboundProxyHosts"/> 里的域名走代理。
+        /// </summary>
+        public string OutboundProxyMode { get; set; } = "all";
         /// <summary>走代理的域名，逗号分隔，按后缀匹配。</summary>
         public string OutboundProxyHosts { get; set; } =
             "api.themoviedb.org,image.tmdb.org,api.opensubtitles.com,opensubtitles.com,www.omdbapi.com,webservice.fanart.tv,api.douban.com,movie.douban.com,douban.com";
+
+        // ───────────── API Key 账号池轮询（0.1.19）─────────────
+        // 语义：主 key 放各自的 XxxApiKey 字段；这里只存「备用 key」和开关。
+        // 未启用时行为与旧版完全一致；启用后按「主 key → 备用1 → 备用2 …」轮流，配额叠加。
+        // 401（key 失效）冷却 6 小时；403 冷却 30 分钟；429（超额）冷却 2 分钟，自动换下一把。
+        /// <summary>TMDB 账号池：开启后轮询 TmdbApiKey + TmdbApiKeys。</summary>
+        public bool TmdbKeyPoolEnabled { get; set; } = false;
+        /// <summary>TMDB 备用 key，一行一个（也吃逗号/分号）。主 key 仍填 TmdbApiKey。</summary>
+        public string TmdbApiKeys { get; set; } = "";
+
+        /// <summary>OpenSubtitles 账号池：配额按 key 计，轮询能成倍放大每日下载数。</summary>
+        public bool OpenSubtitlesKeyPoolEnabled { get; set; } = false;
+        public string OpenSubtitlesApiKeys { get; set; } = "";
+
+        /// <summary>Fanart.tv 账号池。</summary>
+        public bool FanartKeyPoolEnabled { get; set; } = false;
+        public string FanartApiKeys { get; set; } = "";
+
+        /// <summary>OMDb 账号池（免费 key 每天 1000 次，多把就多份）。</summary>
+        public bool OmdbKeyPoolEnabled { get; set; } = false;
+        public string OmdbApiKeys { get; set; } = "";
 
         // ───────────── 旧「局域网播放代理」字段（已停用，仅保留 XML 兼容）─────────────
         /// <summary>已停用：插件不再接管播放地址。字段保留只为老配置文件能正常反序列化。</summary>
