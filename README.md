@@ -16,6 +16,29 @@
 
 ## 更新记录
 
+### 0.1.8
+
+主题：**修好「点页签没反应」，并把配置页排版理顺。**
+
+- **根因（0.1.7 及之前全中）**：Emby 的 `viewmanager.normalizeNewView()` 会把 `options.view` 换成
+  `div[data-role="page"]` 这个节点**本身**，所以控制器拿到的 `view` 就是 `#StrmGuardPage` 自己。
+  而代码里用 `view.querySelector('#StrmGuardPage')` 去找页面 —— DOM 的 `querySelector` 只查子节点，
+  查不到自身，永远返回 `null`，`initPage()` 里 `if (!page) return;` 就静默退出了。
+  表现就是：页面显示正常，但**页签、保存、立即执行全部没反应，配置也不回填**。
+- **修法**：新增 `pageEl()`，先判 `currentView.id === 'StrmGuardPage'`，再退化为子节点查询 / 整页最后一份；
+  所有查询都走它
+- **事件改成 document 级委托**（捕获阶段）：页签、`[data-save]`、`[data-run]`、`[data-reset]`
+  不再逐个挂 `onclick`，节点后到、被重插、视图重建都不影响
+- **补了重试**：控制器若比 DOM 先就绪，每 50ms 重试一次（最多 6 秒），不再"一次找不到就永远不初始化"
+- **记住上次页签**：`sessionStorage.sgTab`，保存后刷新仍停在当前页
+- **排版**：
+  - 页签条改成胶囊段控（圆角底色 + 底部绿线），`position: sticky` 吸顶，窄屏可横滑不换行
+  - 每个分区开头一句 `sg-lead` 说明（左边带绿竖线），取代过去一上来就是一堆开关
+  - 宽屏（≥900px）同一分区字段自动两列，长文本框（STRM 根目录 / 域名 / API Key / 代理前缀）整行
+  - 状态文案挪到工具条右侧，不再单独占一行
+- **实测**：本地无头 Edge 按 Emby 的方式 `new controllerFactory(page)` 加载，点击 4 个页签面板正确切换
+  （`gateDisplay=block / generalDisplay=none`）、`panelActive=1`、保存触发 1 次 `updatePluginConfiguration`、
+  `data-run` 触发 `/StrmGuard/Run`、媒体库表格渲染出 1 行
 ### 0.1.7
 
 主题：**配置页重做——按「神医助手」的样子做横向功能分区，每一项都带说明和参考值。**

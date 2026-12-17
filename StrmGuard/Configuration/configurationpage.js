@@ -9,17 +9,37 @@ define([], function () {
     'use strict';
 
     var currentView = null;
+    var delegateBound = false;
 
-    function $id(id) { return (currentView || document).querySelector('#' + id); }
-    function $$(selector) { return (currentView || document).querySelectorAll(selector); }
+    // 页面元素：优先当前视图里的那份；拿不到就退回整页搜索（取最后一个，避免退出再进命中旧节点）
+    // ⚠ Emby 的 viewmanager.normalizeNewView 会把 options.view 换成 div[data-role="page"] 节点本身，
+    //   也就是控制器拿到的 view === #StrmGuardPage。此时 querySelector('#StrmGuardPage') 只查子节点，
+    //   永远返回 null —— 之前整个 initPage 就是在这里静默 return，页签/按钮全哑。必须先判自身。
+    function pageEl() {
+        if (currentView) {
+            if (currentView.id === 'StrmGuardPage') { return currentView; }
+            if (currentView.querySelector) {
+                var p = currentView.querySelector('#StrmGuardPage');
+                if (p) { return p; }
+            }
+        }
+        var all = document.querySelectorAll('#StrmGuardPage');
+        return all.length ? all[all.length - 1] : null;
+    }
+    function $id(id) { var p = pageEl(); return p ? p.querySelector('#' + id) : null; }
+    function $$(selector) {
+        var p = pageEl();
+        return p ? Array.prototype.slice.call(p.querySelectorAll(selector)) : [];
+    }
 
+    // 返回值：true = 已初始化（含「已初始化过」），false = 页面节点还没进 DOM，需要重试
     function initPage() {
-        if ($id('sgInitFlag')) { return; }
+        var page = pageEl();
+        if (!page) { return false; }
+        if ($id('sgInitFlag')) { return true; }
         var flag = document.createElement('div');
         flag.id = 'sgInitFlag';
         flag.style.display = 'none';
-        var page = $id('StrmGuardPage');
-        if (!page) { return; }
         page.appendChild(flag);
 
         var alive = $id('sgAlive');
@@ -219,24 +239,50 @@ define([], function () {
             };
         }
 
-        // 每个功能分区底部都有一颗「保存」，统一绑到同一个 save()
-        Array.prototype.forEach.call($$('[data-save]'), function (btn) { btn.onclick = save; });
-
-        // 横向功能分区 Tab：点标题切换面板，不用重新进页面
-        function initTabs() {
-            var tabs = $$('.sg-tab');
-            Array.prototype.forEach.call(tabs, function (btn) {
-                btn.onclick = function () {
-                    var key = btn.getAttribute('data-tab');
-                    Array.prototype.forEach.call(tabs, function (other) {
-                        if (other === btn) { other.classList.add('active'); } else { other.classList.remove('active'); }
-                    });
-                    Array.prototype.forEach.call($$('.sg-panel'), function (panel) {
-                        if (panel.id === 'sgPanel-' + key) { panel.classList.add('active'); } else { panel.classList.remove('active'); }
-                    });
-                };
+        // ─────── 横向功能分区：切页签 / 保存 / 立即执行 ───────
+        // 之前是给每个节点挂 onclick，一旦控制器构造时 HTML 还没进 DOM（或 DOM 被重插）就全哑掉。
+        // 改成 document 级事件委托 + 每次查询都重新定位页面节点，两个时序问题一起消掉。
+        function switchTab(key) {
+            if (!key) { return; }
+            $$('.sg-tab').forEach(function (t) {
+                if (t.getAttribute('data-tab') === key) { t.classList.add('active'); t.setAttribute('aria-selected', 'true'); }
+                else { t.classList.remove('active'); t.setAttribute('aria-selected', 'false'); }
             });
+            $$('.sg-panel').forEach(function (p) {
+                if (p.id === 'sgPanel-' + key) { p.classList.add('active'); }
+                else { p.classList.remove('active'); }
+            });
+            try { sessionStorage.setItem('sgTab', key); } catch (e) { }
         }
+
+        function onDocClick(ev) {
+            var el = ev.target;
+            if (!el || !el.closest) { return; }
+            if (!el.closest('#StrmGuardPage')) { return; }
+
+            var tab = el.closest('.sg-tab');
+            if (tab) { ev.preventDefault(); switchTab(tab.getAttribute('data-tab')); return; }
+
+            var saveBtn = el.closest('[data-save]');
+            if (saveBtn) { ev.preventDefault(); save(); return; }
+
+            var runBtn = el.closest('[data-run]');
+            if (runBtn) { ev.preventDefault(); runTask(runBtn.getAttribute('data-run')); return; }
+
+            var resetBtn = el.closest('[data-reset]');
+            if (resetBtn) { ev.preventDefault(); reset(resetBtn.getAttribute('data-reset')); return; }
+        }
+
+        if (!delegateBound) {
+            delegateBound = true;
+            document.addEventListener('click', onDocClick, true);
+        }
+
+        // 上次停在哪一页就还停在哪一页
+        try {
+            var lastTab = sessionStorage.getItem('sgTab');
+            if (lastTab) { switchTab(lastTab); }
+        } catch (e) { }
 
         var reloadBtn = $id('sgReload');
         if (reloadBtn) { reloadBtn.onclick = load; }
@@ -369,27 +415,28 @@ define([], function () {
             };
         }
 
-        Array.prototype.forEach.call($$('[data-run]'), function (btn) {
-            btn.onclick = function () { runTask(btn.getAttribute('data-run')); };
-        });
-        Array.prototype.forEach.call($$('[data-reset]'), function (btn) {
-            btn.onclick = function () { reset(btn.getAttribute('data-reset')); };
-        });
+        // data-run / data-reset 由上面的 document 委托统一处理，这里不再逐个挂 onclick
 
-        initTabs();
         load();
         setTimeout(refreshStatus, 800);
         setTimeout(loadHealth, 1200);
         setTimeout(loadLibraries, 1400);
+        return true;
     }
 
     // 控制器工厂：viewmanager 会 new 它，并在原型缺少 onResume 时自动套上 baseview
     return function (view) {
         currentView = view;
-        try {
-            initPage();
-        } catch (e) {
-            console.error('StrmGuard page init failed: ' + e);
+        // 控制器有可能比 HTML 先进 DOM，找不到页面节点就每 50ms 重试，最多 6 秒
+        var tries = 0;
+        function boot() {
+            var ok = false;
+            try { ok = initPage(); } catch (e) { console.error('StrmGuard page init failed: ' + e); }
+            if (ok === true) { return; }
+            tries++;
+            if (tries > 120) { return; }
+            setTimeout(boot, 50);
         }
+        boot();
     };
 });
