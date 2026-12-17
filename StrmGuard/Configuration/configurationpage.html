@@ -18,6 +18,10 @@
         .sg-btn.secondary { background: #333; }
         .sg-table { width: 100%; border-collapse: collapse; font-size: 0.85em; }
         .sg-table th, .sg-table td { border-bottom: 1px solid #262626; padding: 4px 6px; text-align: left; }
+        .sg-pill { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 0.8em; }
+        .sg-pill.ok { background: #1f3d1f; color: #7ed37e; }
+        .sg-pill.dead { background: #3d1f1f; color: #e07b7b; }
+        .sg-pill.unknown { background: #333; color: #bbb; }
         .sg-status { margin-top: 8px; color: #8ab4f8; font-size: 0.9em; min-height: 1.2em; }
     </style>
 </head>
@@ -38,14 +42,14 @@
         <div class="sg-row"><label>中文刮削（TMDB）</label><input type="checkbox" id="EnableScrape" /></div>
         <div class="sg-row"><label>字幕落地（OpenSubtitles）</label><input type="checkbox" id="EnableSubtitle" /></div>
         <div class="sg-row"><label>播放源接管（beta）</label><input type="checkbox" id="EnableSourceOverride" />
-            <div class="sg-hint">把 strm 里的地址直接交给播放器。可能与 Emby 内置源重复，先在单库试。风险见 README §9。</div>
+            <div class="sg-hint">默认关闭。开启后插件会在播放时重新解析 strm 里的地址；请先在小库验证不会出现重复播放源。</div>
         </div>
     </div>
 
     <div class="sg-section">
         <h2>库路径与入库</h2>
         <div class="sg-row"><label>STRM 根目录</label><input type="text" id="StrmRoots" placeholder="/mnt/strm;/mnt/strm2" />
-            <div class="sg-hint">多个用英文分号分隔；留空则只处理 Emby 库里已有的 strm 条目。</div>
+            <div class="sg-hint">多个用英文分号分隔。留空则使用 Emby 媒体库已配置的路径。</div>
         </div>
         <div class="sg-row"><label>跳过目录名</label><input type="text" id="ExcludeFolders" /></div>
         <div class="sg-row"><label>每批上报数量</label><input type="number" id="InventoryBatchSize" min="10" /></div>
@@ -54,7 +58,7 @@
         <div class="sg-row"><label>额外排一次全库扫描</label><input type="checkbox" id="QueueFullLibraryScan" /></div>
         <div class="sg-row"><label>删除磁盘上已消失的条目</label><input type="checkbox" id="DeleteMissingItems" /></div>
         <div class="sg-row"><label>检测 strm 目标可达性</label><input type="checkbox" id="ValidateStrmTargets" />
-            <div class="sg-hint">开启后每轮会向 strm 目标发一次 Range 请求探活，会计入网盘闸门的请求预算。</div>
+            <div class="sg-hint">会主动请求一次目标地址（Range: bytes=0-1），走风控闸门，开启后首次运行会比较慢。</div>
         </div>
     </div>
 
@@ -62,23 +66,19 @@
         <h2>网盘风控</h2>
         <div class="sg-row"><label>普通域名每分钟请求数</label><input type="number" id="PerHostRequestsPerMinute" min="1" /></div>
         <div class="sg-row"><label>风控重点域名</label><input type="text" id="StrictHosts" />
-            <div class="sg-hint">逗号分隔；命中这些域名的请求走「重点域名每分钟请求数」的更低频率。</div>
+            <div class="sg-hint">逗号分隔，按域名后缀匹配：115.com / aliyundrive.com / quark.cn …</div>
         </div>
-        <div class="sg-row"><label>重点域名每分钟请求数</label><input type="number" id="StrictHostRequestsPerMinute" min="1" />
-            <div class="sg-hint">115 建议 8~12，夸克/UC 12，百度 6。宁可慢，不要被封。</div>
-        </div>
+        <div class="sg-row"><label>重点域名每分钟请求数</label><input type="number" id="StrictHostRequestsPerMinute" min="1" /></div>
         <div class="sg-row"><label>单域名并发上限</label><input type="number" id="PerHostConcurrency" min="1" />
-            <div class="sg-hint">保持 1；并发是最容易被网盘判定为异常的信号。</div>
+            <div class="sg-hint">改动后需要重启 Emby 生效。</div>
         </div>
         <div class="sg-row"><label>请求超时（毫秒）</label><input type="number" id="RequestTimeoutMs" min="3000" /></div>
         <div class="sg-row"><label>连续失败熔断阈值</label><input type="number" id="BreakerFailureThreshold" min="1" /></div>
         <div class="sg-row"><label>熔断冷静期（秒）</label><input type="number" id="BreakerCooldownSeconds" min="10" /></div>
         <div class="sg-row"><label>启用静默时段</label><input type="checkbox" id="QuietHoursEnabled" /></div>
-        <div class="sg-row"><label>静默时段（小时）</label>
+        <div class="sg-row"><label>静默时段（起-止，小时）</label>
             <input type="number" id="QuietHoursStartHour" min="0" max="23" style="max-width:90px" />
-            <span style="margin:0 6px">→</span>
             <input type="number" id="QuietHoursEndHour" min="0" max="23" style="max-width:90px" />
-            <div class="sg-hint">该时段内所有定时任务直接跳过，避开网盘夜间风控扫描与带宽高峰。</div>
         </div>
     </div>
 
@@ -109,13 +109,75 @@
         <div class="sg-row"><label>用户名</label><input type="text" id="OpenSubtitlesUsername" /></div>
         <div class="sg-row"><label>密码</label><input type="password" id="OpenSubtitlesPassword" /></div>
         <div class="sg-row"><label>语言优先级</label><input type="text" id="SubtitleLanguages" placeholder="zh-cn,zh-tw,en" />
-            <div class="sg-hint">按顺序尝试，命中即停。</div>
+            <div class="sg-hint">按顺序尝试，命中即停。OpenSubtitles 的语言代码用小写连字符。</div>
         </div>
         <div class="sg-row"><label>已有字幕则跳过</label><input type="checkbox" id="SubtitleSkipIfExists" /></div>
         <div class="sg-row"><label>转成 UTF-8</label><input type="checkbox" id="SubtitleConvertToUtf8" />
-            <div class="sg-hint">GBK/GB18030 老字幕必须转，否则 Emby 显示乱码。</div>
+            <div class="sg-hint">强烈建议开启：中文外挂字幕大量是 GBK，不转码会乱码。</div>
         </div>
         <div class="sg-row"><label>每分钟处理条目数</label><input type="number" id="SubtitlePerMinute" min="1" /></div>
+    </div>
+
+    <div class="sg-section">
+        <h2>媒体信息旁车（mediainfo sidecar）</h2>
+        <div class="sg-row"><label>启用媒体信息旁车</label><input type="checkbox" id="EnableMediaInfoCache" />
+            <div class="sg-hint">把已探测到的码流写成 <code>同名-mediainfo.xml</code>；库重建/换机后直接回填，不再请求网盘。对应「神医助手」的预提取 + MediaInfoKeeper 的持久化思路。</div>
+        </div>
+        <div class="sg-row"><label>探测前先回填旁车</label><input type="checkbox" id="MediaInfoRestoreBeforeProbe" />
+            <div class="sg-hint">有旁车就直接写回 Emby（零网络请求），没有才去远端探测——这是大量 strm 库最省额度的一条路径。</div>
+        </div>
+        <div class="sg-row"><label>单次任务上限</label><input type="number" id="MediaInfoCachePerRun" min="10" /></div>
+    </div>
+
+    <div class="sg-section">
+        <h2>多版本合并</h2>
+        <div class="sg-row"><label>启用多版本合并</label><input type="checkbox" id="EnableMultiVersion" />
+            <div class="sg-hint">只做重命名，不动文件内容。命名规则：<code>文件夹名 - 版本描述.strm</code>，例如 <code>流浪地球2 - 2160p REMUX.strm</code>。同一目录下 2~8 个版本才会合并。</div>
+        </div>
+        <div class="sg-row"><label>演练模式（只出 CSV 不改名）</label><input type="checkbox" id="MultiVersionDryRun" />
+            <div class="sg-hint">强烈建议先演练一轮，检查 <code>multiversion-*.csv</code> 再关闭。</div>
+        </div>
+        <div class="sg-row"><label>同步重命名旁车文件</label><input type="checkbox" id="MultiVersionRenameCompanions" />
+            <div class="sg-hint">把同名 .nfo / .srt / .jpg / -mediainfo.xml 一起改名，避免刮削信息孤立。</div>
+        </div>
+    </div>
+
+    <div class="sg-section">
+        <h2>缺失海报补充</h2>
+        <div class="sg-row"><label>启用补图</label><input type="checkbox" id="EnablePosterFill" />
+            <div class="sg-hint">只给「没有封面」的电影条目补 poster/fanart，不覆盖已有图片。图片落到媒体目录并写入 Emby 图像表。</div>
+        </div>
+        <div class="sg-row"><label>单次任务上限</label><input type="number" id="PosterFillPerRun" min="10" /></div>
+    </div>
+
+    <div class="sg-section">
+        <h2>播放感知与每日维护</h2>
+        <div class="sg-row"><label>有人在看时不干活</label><input type="checkbox" id="PauseOnPlayback" />
+            <div class="sg-hint">检测到任意会话正在播放，所有 strm 任务自动让路（静默时段同理）。</div>
+        </div>
+        <div class="sg-row"><label>启用每日维护任务</label><input type="checkbox" id="EnableMaintenance" />
+            <div class="sg-hint">每天 04:00 记录服务端体检报告并做一次内存回收。</div>
+        </div>
+    </div>
+
+    <div class="sg-section">
+        <h2>Emby 服务端体检（连接数 / 数据库缓存 / 内存）</h2>
+        <div id="sgHealth" class="sg-status"></div>
+        <table class="sg-table" style="margin-top:8px">
+            <thead><tr><th>参数</th><th>当前</th><th>建议</th><th>是否可自动应用</th><th>理由</th></tr></thead>
+            <tbody id="sgHealthRows"></tbody>
+        </table>
+        <div id="sgHealthWarn" class="sg-status" style="color:#e0a37b"></div>
+        <div style="margin-top:12px">
+            <button class="sg-btn secondary" id="sgHealthBtn">读取体检结果</button>
+            <button class="sg-btn secondary" id="sgApplyBtn">应用安全项</button>
+            <button class="sg-btn secondary" id="sgVacuumBtn">安排下次启动整理数据库</button>
+            <button class="sg-btn secondary" id="sgGcBtn">立即回收内存</button>
+        </div>
+        <div class="sg-hint" style="margin-top:6px">
+            「应用安全项」只改不会中断播放的参数（连接数上限、DB 缓存、扫描延迟等），写完立即 SaveConfiguration；
+            不会直接编辑 system.xml——Emby 运行时改文件会在关机时被内存配置覆盖。
+        </div>
     </div>
 
     <div class="sg-section">
@@ -130,6 +192,9 @@
             <button class="sg-btn secondary" data-run="probe">立即探测</button>
             <button class="sg-btn secondary" data-run="scrape">立即刮削</button>
             <button class="sg-btn secondary" data-run="subtitle">立即找字幕</button>
+            <button class="sg-btn secondary" data-run="mediainfo">导出/回填媒体信息</button>
+            <button class="sg-btn secondary" data-run="poster">补缺失海报</button>
+            <button class="sg-btn secondary" data-run="multiversion">多版本合并</button>
             <button class="sg-btn secondary" data-reset="breakers">重置熔断器</button>
             <button class="sg-btn secondary" data-reset="all">重置全部标记</button>
         </div>
@@ -142,11 +207,13 @@
         var boolFields = ['EnableInventory', 'EnableProbe', 'EnableScrape', 'EnableSubtitle', 'EnableSourceOverride',
             'ReportFileSystemChanged', 'QueueFullLibraryScan', 'DeleteMissingItems', 'ValidateStrmTargets',
             'QuietHoursEnabled', 'ProbeOnlyMissingStreams', 'WriteNfo', 'DownloadImages',
-            'OverwriteExistingNfo', 'OverwriteExistingPoster', 'SubtitleSkipIfExists', 'SubtitleConvertToUtf8'];
+            'OverwriteExistingNfo', 'OverwriteExistingPoster', 'SubtitleSkipIfExists', 'SubtitleConvertToUtf8',
+            'EnableMediaInfoCache', 'MediaInfoRestoreBeforeProbe', 'EnableMultiVersion', 'MultiVersionDryRun',
+            'MultiVersionRenameCompanions', 'EnablePosterFill', 'PauseOnPlayback', 'EnableMaintenance'];
         var numberFields = ['InventoryBatchSize', 'InventoryBatchDelayMs', 'PerHostRequestsPerMinute',
             'StrictHostRequestsPerMinute', 'PerHostConcurrency', 'RequestTimeoutMs', 'BreakerFailureThreshold',
             'BreakerCooldownSeconds', 'QuietHoursStartHour', 'QuietHoursEndHour', 'ProbePerMinute',
-            'ProbeMaxPerRun', 'ScrapePerMinute', 'SubtitlePerMinute'];
+            'ProbeMaxPerRun', 'ScrapePerMinute', 'SubtitlePerMinute', 'MediaInfoCachePerRun', 'PosterFillPerRun'];
         var textFields = ['StrmRoots', 'ExcludeFolders', 'StrictHosts', 'TmdbApiKey', 'TmdbLanguage',
             'TmdbFallbackLanguage', 'PosterSize', 'BackdropSize', 'OpenSubtitlesApiKey',
             'OpenSubtitlesUsername', 'OpenSubtitlesPassword', 'SubtitleLanguages'];
@@ -248,6 +315,60 @@
             });
         }
 
+        function loadHealth() {
+            document.getElementById('sgHealth').textContent = '读取 Emby 服务端参数…';
+            ApiClient.getJSON(ApiClient.getUrl('StrmGuard/Server')).then(function (d) {
+                document.getElementById('sgHealth').textContent =
+                    'CPU ' + (d.cpu || '?') + ' 核｜可用内存 ' + (d.memory.totalAvailableMb || '?') + ' MB｜进程工作集 ' +
+                    d.memory.workingSetMb + ' MB｜托管堆 ' + d.memory.managedHeapMb + ' MB｜library.db ' +
+                    d.storage.libraryDbMb + ' MB｜cache 目录 ' + d.storage.cacheMb + ' MB';
+                var tbody = document.getElementById('sgHealthRows');
+                tbody.innerHTML = '';
+                (d.items || []).forEach(function (i) {
+                    var tr = document.createElement('tr');
+                    tr.innerHTML = '<td>' + i.label + '</td><td>' + i.current + '</td><td>' + i.recommended +
+                        '</td><td>' + (i.safeToApply ? '是' : '否（需人工判断）') + '</td><td>' + (i.reason || '') + '</td>';
+                    tbody.appendChild(tr);
+                });
+                document.getElementById('sgHealthWarn').textContent = (d.warnings || []).join('；');
+            }, function () {
+                document.getElementById('sgHealth').textContent = '体检接口不可用（需要 Emby 4.9+ 且已登录管理员）';
+            });
+        }
+
+        function serverPost(path, body) {
+            return ApiClient.ajax({
+                type: 'POST',
+                url: ApiClient.getUrl(path),
+                data: JSON.stringify(body || {}),
+                contentType: 'application/json'
+            });
+        }
+
+        document.getElementById('sgHealthBtn').onclick = loadHealth;
+        document.getElementById('sgApplyBtn').onclick = function () {
+            setStatus('写入中…');
+            serverPost('StrmGuard/Server/Apply', { Vacuum: false }).then(function (r) {
+                var d = typeof r === 'string' ? JSON.parse(r) : r;
+                setStatus((d && d.message) || '已应用');
+                loadHealth();
+            });
+        };
+        document.getElementById('sgVacuumBtn').onclick = function () {
+            serverPost('StrmGuard/Server/Apply', { Vacuum: true }).then(function (r) {
+                var d = typeof r === 'string' ? JSON.parse(r) : r;
+                setStatus((d && d.applied && d.applied.length) ? d.applied.join('；') : '已安排');
+                loadHealth();
+            });
+        };
+        document.getElementById('sgGcBtn').onclick = function () {
+            setStatus('回收内存…');
+            serverPost('StrmGuard/Maintenance', {}).then(function (r) {
+                var d = typeof r === 'string' ? JSON.parse(r) : r;
+                setStatus('回收完成：' + (d.beforeMb || 0) + ' → ' + (d.afterMb || 0) + ' MB（释放 ' + (d.freedMb || 0) + ' MB）');
+            });
+        };
+
         document.getElementById('sgSave').onclick = save;
         document.getElementById('sgReload').onclick = load;
         document.getElementById('sgStatusBtn').onclick = refreshStatus;
@@ -261,6 +382,7 @@
 
         load();
         setTimeout(refreshStatus, 800);
+        setTimeout(loadHealth, 1200);
     })();
 </script>
 </body>

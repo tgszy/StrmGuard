@@ -1,0 +1,199 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Logging;
+using MediaBrowser.Model.Tasks;
+using StrmGuard.Core;
+using StrmGuard.MultiVersion;
+
+namespace StrmGuard.Tasks
+{
+    /// <summary>
+    /// 多版本合并：把同一部片的多个码率/片源 strm 改成 Emby 认识的多版本命名。
+    /// 默认 dry-run，只出 CSV 报告；确认后关掉 dry-run 才会真的改名。
+    /// 纯本地文件操作，零网络请求，也不改 strm 内容。
+    /// </summary>
+    public class StrmMultiVersionTask : IScheduledTask
+    {
+        private readonly ILogger _logger;
+        private readonly ILibraryManager _libraryManager;
+        private readonly ILibraryMonitor _libraryMonitor;
+        private readonly ISessionManager _sessionManager;
+
+        public StrmMultiVersionTask(
+            ILogger logger,
+            ILibraryManager libraryManager,
+            ILibraryMonitor libraryMonitor,
+            ISessionManager sessionManager)
+        {
+            _logger = logger;
+            _libraryManager = libraryManager;
+            _libraryMonitor = libraryMonitor;
+            _sessionManager = sessionManager;
+        }
+
+        public string Name
+        {
+            get { return "STRM 多版本合并"; }
+        }
+
+        public string Key
+        {
+            get { return "StrmGuardMultiVersion"; }
+        }
+
+        public string Description
+        {
+            get { return "按 Emby 多版本规则（文件夹名 + \" - \" + 版本描述）整理同一部片的多份 strm，默认只出报告。"; }
+        }
+
+        public string Category
+        {
+            get { return "STRM Guard"; }
+        }
+
+        public IEnumerable<TaskTriggerInfo> GetDefaultTriggers()
+        {
+            return new[]
+            {
+                new TaskTriggerInfo
+                {
+                    Type = TaskTriggerInfo.TriggerInterval,
+                    IntervalTicks = TimeSpan.FromHours(12).Ticks,
+                    MaxRuntimeTicks = TimeSpan.FromHours(1).Ticks
+                }
+            };
+        }
+
+        public async Task Execute(CancellationToken cancellationToken, IProgress<double> progress)
+        {
+            var cfg = Plugin.Settings;
+            var runtime = StrmGuardRuntime.Current;
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
+
+            if (!cfg.EnableMultiVersion)
+            {
+                _logger.Info("STRM Guard: 多版本合并已关闭，跳过");
+                return;
+            }
+
+            string reason;
+            if (GuardRules.ShouldSkip(cfg, _sessionManager, DateTime.Now, out reason))
+            {
+                _logger.Info("STRM Guard: 多版本合并跳过（{0}）", reason);
+                return;
+            }
+
+            var items = StrmLibraryHelper.GetStrmItems(_libraryManager);
+            var paths = items.Select(i => i.Path).Where(p => !string.IsNullOrEmpty(p)).ToList();
+            var plans = MultiVersionPlanner.Build(paths);
+            var actionable = plans.Where(p => p.Actionable).ToList();
+
+            _logger.Info("STRM Guard: 多版本扫描 {0} 个 strm，发现 {1} 组候选，其中 {2} 组需要改名",
+                paths.Count, plans.Count, actionable.Count);
+
+            foreach (var plan in plans.Where(p => !string.IsNullOrEmpty(p.Note)))
+            {
+                _logger.Info("STRM Guard: [{0}] {1} -> {2}", plan.Note, plan.Directory, plan.BaseName);
+            }
+
+            if (actionable.Count == 0)
+            {
+                progress.Report(100);
+                return;
+            }
+
+            if (cfg.MultiVersionDryRun)
+            {
+                var report = WriteReport(runtime.DataFolder, plans);
+                _logger.Info("STRM Guard: 干跑模式，已生成报告 {0}；确认无误后到配置页关掉「仅生成报告」", report);
+                progress.Report(100);
+                return;
+            }
+
+            var changed = 0;
+            var done = 0;
+            var state = runtime.State;
+
+            foreach (var plan in actionable)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                var renamed = MultiVersionPlanner.Apply(plan, cfg.MultiVersionRenameCompanions,
+                    message => _logger.Info("STRM Guard: {0}", message));
+
+                changed += renamed;
+
+                // 改名后让 Emby 立刻感知：旧的条目会失效，新路径需要入库
+                foreach (var entry in plan.Entries.Where(e => e.Changed))
+                {
+                    var newPath = Path.Combine(plan.Directory, entry.NewName);
+                    try
+                    {
+                        _libraryMonitor.ReportFileSystemChanged(entry.Path);
+                        _libraryMonitor.ReportFileSystemChanged(newPath);
+
+                        var oldRecord = state.Get(entry.Path);
+                        if (oldRecord != null)
+                        {
+                            state.Remove(entry.Path);
+                            oldRecord.Path = newPath;
+                            state.GetOrAdd(newPath);
+                            var target = state.Get(newPath);
+                            if (target != null)
+                            {
+                                target.Length = oldRecord.Length;
+                                target.LastWriteUtcTicks = oldRecord.LastWriteUtcTicks;
+                                target.Target = oldRecord.Target;
+                                target.Status = oldRecord.Status;
+                                target.LastProbeUtcTicks = oldRecord.LastProbeUtcTicks;
+                                target.LastScrapeUtcTicks = oldRecord.LastScrapeUtcTicks;
+                                target.LastSubtitleUtcTicks = oldRecord.LastSubtitleUtcTicks;
+                                target.TmdbId = oldRecord.TmdbId;
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.Debug("STRM Guard: 改名后通知失败 {0} - {1}", newPath, ex.Message);
+                    }
+                }
+
+                done++;
+                progress.Report(100.0 * done / actionable.Count);
+                await Task.Yield();
+            }
+
+            state.Save();
+            _logger.Info("STRM Guard: 多版本合并结束，改名 {0} 个文件", changed);
+        }
+
+        private string WriteReport(string dataFolder, List<MergePlan> plans)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(dataFolder) || !Directory.Exists(dataFolder))
+                {
+                    return "(数据目录不可用)";
+                }
+
+                var path = Path.Combine(dataFolder, "multiversion-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".csv");
+                File.WriteAllText(path, MultiVersionPlanner.BuildReportCsv(plans), new System.Text.UTF8Encoding(true));
+                return path;
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn("STRM Guard: 写多版本报告失败 - {0}", ex.Message);
+                return "(写报告失败)";
+            }
+        }
+    }
+}

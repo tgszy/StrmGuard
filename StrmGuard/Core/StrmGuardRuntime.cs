@@ -210,6 +210,12 @@ namespace StrmGuard.Core
                 return true;
             }
 
+            if (cfg.PauseOnPlayback && HasActivePlayback(sessionManager))
+            {
+                reason = "有人正在播放，后台任务让路";
+                return true;
+            }
+
             return false;
         }
 

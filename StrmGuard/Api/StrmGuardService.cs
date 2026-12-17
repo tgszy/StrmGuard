@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Model.Logging;
 using MediaBrowser.Model.Services;
 using MediaBrowser.Model.Tasks;
 using StrmGuard.Core;
+using StrmGuard.Tuning;
 
 namespace StrmGuard.Api
 {
@@ -34,6 +37,23 @@ namespace StrmGuard.Api
         public string What { get; set; }
     }
 
+    [Route("/StrmGuard/Server", "GET", Summary = "Emby 服务端体检（连接数/缓存/内存）")]
+    public class GetStrmGuardServer : IReturn<object>
+    {
+    }
+
+    [Route("/StrmGuard/Server/Apply", "POST", Summary = "应用安全项建议值")]
+    public class ApplyStrmGuardServer : IReturn<object>
+    {
+        /// <summary>true 时同时把 VacuumDatabaseOnStartup 置为 true（下次重启整理数据库）。</summary>
+        public bool Vacuum { get; set; }
+    }
+
+    [Route("/StrmGuard/Maintenance", "POST", Summary = "立即做一次内存回收")]
+    public class RunStrmGuardMaintenance : IReturn<object>
+    {
+    }
+
     /// <summary>
     /// 给配置页和 curl 用的轻量接口。所有路由都在 /StrmGuard 下，需要管理员身份（[Authenticated]）。
     /// </summary>
@@ -42,11 +62,19 @@ namespace StrmGuard.Api
     {
         private readonly ILogger _logger;
         private readonly ITaskManager _taskManager;
+        private readonly IServerConfigurationManager _configManager;
+        private readonly IApplicationPaths _appPaths;
 
-                public StrmGuardService(ILogger logger, ITaskManager taskManager)
+        public StrmGuardService(
+            ILogger logger,
+            ITaskManager taskManager,
+            IServerConfigurationManager configManager,
+            IApplicationPaths appPaths)
         {
             _logger = logger;
             _taskManager = taskManager;
+            _configManager = configManager;
+            _appPaths = appPaths;
         }
 
         public object Get(GetStrmGuardStatus request)
@@ -68,9 +96,14 @@ namespace StrmGuard.Api
                 {
                     inventory = cfg.EnableInventory,
                     probe = cfg.EnableProbe,
+                    mediaInfoCache = cfg.EnableMediaInfoCache,
                     scrape = cfg.EnableScrape,
+                    posterFill = cfg.EnablePosterFill,
                     subtitle = cfg.EnableSubtitle,
-                    sourceOverride = cfg.EnableSourceOverride
+                    multiVersion = cfg.EnableMultiVersion,
+                    maintenance = cfg.EnableMaintenance,
+                    sourceOverride = cfg.EnableSourceOverride,
+                    pauseOnPlayback = cfg.PauseOnPlayback
                 },
                 quietHours = new
                 {
@@ -161,10 +194,88 @@ namespace StrmGuard.Api
                 case "subtitle":
                     _taskManager.QueueScheduledTask<Tasks.StrmSubtitleTask>();
                     return new { ok = true, started = "subtitle" };
-
+                case "mediainfo":
+                    _taskManager.QueueScheduledTask<Tasks.StrmMediaInfoTask>();
+                    return new { ok = true, started = "mediainfo" };
+                case "poster":
+                    _taskManager.QueueScheduledTask<Tasks.StrmPosterTask>();
+                    return new { ok = true, started = "poster" };
+                case "multiversion":
+                    _taskManager.QueueScheduledTask<Tasks.StrmMultiVersionTask>();
+                    return new { ok = true, started = "multiversion" };
+                case "maintenance":
+                    _taskManager.QueueScheduledTask<Tasks.StrmMaintenanceTask>();
+                    return new { ok = true, started = "maintenance" };
                 default:
-                    return new { ok = false, message = "未知任务：" + key + "（inventory/probe/scrape/subtitle）" };
+                    return new { ok = false, message = "未知任务：" + key + "（inventory/probe/mediainfo/scrape/poster/subtitle/multiversion/maintenance）" };
             }
+        }
+
+        public object Get(GetStrmGuardServer request)
+        {
+            var tuner = new ServerTuner(_configManager, _appPaths);
+            var health = tuner.Inspect();
+
+            return new
+            {
+                cpu = health.CpuCount,
+                memory = new
+                {
+                    totalAvailableMb = health.TotalAvailableMb,
+                    workingSetMb = health.WorkingSetMb,
+                    managedHeapMb = health.ManagedHeapMb
+                },
+                storage = new
+                {
+                    libraryDbMb = health.LibraryDbBytes / 1024 / 1024,
+                    cacheMb = health.CacheBytes / 1024 / 1024
+                },
+                items = health.Items.Select(i => new
+                {
+                    key = i.Key,
+                    label = i.Label,
+                    current = i.Current,
+                    recommended = i.Recommended,
+                    reason = i.Reason,
+                    safeToApply = i.SafeToApply
+                }).ToList(),
+                warnings = health.Warnings
+            };
+        }
+
+        public object Post(ApplyStrmGuardServer request)
+        {
+            var tuner = new ServerTuner(_configManager, _appPaths);
+            var health = tuner.Inspect();
+            var applied = tuner.ApplySafe(health);
+
+            if (request != null && request.Vacuum)
+            {
+                tuner.ScheduleVacuumOnNextStart();
+                applied.Add("VacuumDatabaseOnStartup=true（下次重启 Emby 时执行）");
+            }
+
+            _logger.Info("STRM Guard: 应用服务端建议 {0} 项", applied.Count);
+            return new
+            {
+                ok = true,
+                applied,
+                message = applied.Count == 0 ? "当前配置已是最优，无需改动" : "已写入 Emby 配置并保存"
+            };
+        }
+
+        public object Post(RunStrmGuardMaintenance request)
+        {
+            var tuner = new ServerTuner(_configManager, _appPaths);
+            var result = tuner.CollectGarbage();
+
+            return new
+            {
+                ok = true,
+                beforeMb = result[0],
+                afterMb = result[1],
+                freedMb = result[0] - result[1]
+            };
         }
 
         public object Post(ResetStrmGuardState request)
@@ -220,5 +331,3 @@ namespace StrmGuard.Api
         }
     }
 }
-
-

@@ -8,14 +8,22 @@ namespace StrmGuard
     /// </summary>
     public class PluginConfiguration : BasePluginConfiguration
     {
-        public int ConfigVersion = 1;
+        public int ConfigVersion = 2;
 
         // ───────────── 总开关 ─────────────
         public bool EnableInventory = true;      // 增量入库 + 失效检测
         public bool EnableProbe = true;          // 媒体信息探测（时长/码流）
+        public bool EnableMediaInfoCache = true; // 媒体信息旁车（导出/恢复，零请求）
         public bool EnableScrape = false;        // TMDB 中文刮削（写 NFO + 图片）
+        public bool EnablePosterFill = false;    // 缺失海报补齐
         public bool EnableSubtitle = false;      // 自动下载中文字幕
+        public bool EnableMultiVersion = false;  // 多版本合并（改名）
+        public bool EnableMaintenance = true;    // 每日体检 + 内存回收
         public bool EnableSourceOverride = false;// 播放源接管（beta）
+
+        // ───────────── 播放感知 ─────────────
+        /// <summary>有人正在播放时，后台任务自动让路（不抢网盘带宽、不触发转码争抢）。</summary>
+        public bool PauseOnPlayback = true;
 
         // ───────────── 库路径 ─────────────
         /// <summary>STRM 根目录，多个用英文分号 ; 分隔。留空则只处理 Emby 库里已有的 strm 条目。</summary>
@@ -54,6 +62,21 @@ namespace StrmGuard
         public int ProbePerMinute = 6;               // 探测节奏，越小越安全
         public bool ProbeOnlyMissingStreams = true;  // 只探测库里没有码流信息的条码
         public int ProbeMaxPerRun = 200;             // 单次任务最多处理多少个
+
+        // ───────────── 媒体信息旁车（对标 MediaInfoKeeper）─────────────
+        /// <summary>每轮最多处理多少个条目。</summary>
+        public int MediaInfoCachePerRun = 300;
+        /// <summary>条目没码流但旁边有 mediainfo 旁车时，直接从旁车恢复（零网络请求）。</summary>
+        public bool MediaInfoRestoreBeforeProbe = true;
+
+        // ───────────── 多版本合并 ─────────────
+        /// <summary>true = 只生成 CSV 报告，不改名（默认，安全）。</summary>
+        public bool MultiVersionDryRun = true;
+        /// <summary>改名时一并改 nfo/字幕/图片/旁车文件名。</summary>
+        public bool MultiVersionRenameCompanions = true;
+
+        // ───────────── 缺失海报 ─────────────
+        public int PosterFillPerRun = 100;
 
         // ───────────── 刮削 ─────────────
         public string TmdbApiKey = "";
