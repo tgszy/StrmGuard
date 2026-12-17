@@ -5,9 +5,9 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>StrmGuard</AssemblyName>
     <RootNamespace>StrmGuard</RootNamespace>
-    <AssemblyVersion>0.1.5.0</AssemblyVersion>
-    <FileVersion>0.1.5.0</FileVersion>
-    <Version>0.1.5</Version>
+    <AssemblyVersion>0.1.6.0</AssemblyVersion>
+    <FileVersion>0.1.6.0</FileVersion>
+    <Version>0.1.6</Version>
     <Company>home-lab</Company>
     <Product>STRM Guard</Product>
     <Description>Emby plugin: STRM governance, cloud-drive rate limiting, incremental library sync, metadata probe, multi-source scraping, LAN proxy and subtitle landing.</Description>
@@ -52,6 +52,9 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Configuration\configurationpage.html" />
+    <!-- 4.10/4.9 的插件页 HTML 是经 innerHTML 插入的，内联 <script> 不会执行；
+         必须额外注册一个 JS 页面资源，用 data-controller="__plugin/xxxjs" 走 AMD 模块加载 -->
+    <EmbeddedResource Include="Configuration\configurationpage.js" />
   </ItemGroup>
 
   <Target Name="CopyCodePages" AfterTargets="Build">

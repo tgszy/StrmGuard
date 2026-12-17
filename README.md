@@ -1,20 +1,55 @@
 # STRM Guard — Emby Server 插件
 
 > 一个面向 **.strm 资源 / 网盘风控 / 入库 / 刮削 / 字幕 / 多版本 / 局域网代理 / 服务端调优** 的 Emby 插件。
-> 版本 0.1.5 ｜ 目标框架 netstandard2.0 ｜ 一套源码三目标编译
+> 版本 0.1.6 ｜ 目标框架 netstandard2.0 ｜ 一套源码三目标编译
 >
 > | 你的 Emby 版本 | 装哪个包 | 说明 |
 > |---|---|---|
-> | 4.10.1.0 / 4.10.2.0 / 4.10.3.0 | `StrmGuard-0.1.5-emby410.zip` | 按 4.10 SDK 编译，`OpenMediaSource` 带 `consumerId` 参数 |
-> | 4.9.1.x | `StrmGuard-0.1.5-emby49.zip` | 按 NuGet SDK 4.9.1.90 编译 |
-> | **4.9.0.x（含 4.9.0.38、xiaoya 版）** | **`StrmGuard-0.1.5-emby490.zip`** | 用服务端自带 4.9.0.38 程序集编译；装 emby49 会报 `Could not load MediaBrowser.Controller, Version=4.9.1.90` |
-> | 4.8.x | `StrmGuard-0.1.5-emby49.zip` | 能加载，但服务端体检里的连接数项会自动跳过 |
+> | 4.10.1.0 / 4.10.2.0 / 4.10.3.0 | `StrmGuard-0.1.6-emby410.zip` | 按 4.10 SDK 编译，`OpenMediaSource` 带 `consumerId` 参数 |
+> | 4.9.1.x | `StrmGuard-0.1.6-emby49.zip` | 按 NuGet SDK 4.9.1.90 编译 |
+> | **4.9.0.x（含 4.9.0.38、xiaoya 版）** | **`StrmGuard-0.1.6-emby490.zip`** | 用服务端自带 4.9.0.38 程序集编译；装 emby49 会报 `Could not load MediaBrowser.Controller, Version=4.9.1.90` |
+> | 4.8.x | `StrmGuard-0.1.6-emby49.zip` | 能加载，但服务端体检里的连接数项会自动跳过 |
 >
 > 三包内容完全一致，区别只在引用的 Emby 程序集版本。**插件必须平铺在 `plugins/` 根目录，Emby 不扫子目录。**
 
 ---
 
 ## 更新记录
+
+### 0.1.6
+
+主题：**后台入口修好——4.10 上点插件不再报错，4.9/4.10 都能从左侧「高级」分组直接进。**
+
+- **修 `null is not an object (evaluating 'view.getAttribute')`**：4.10.2.0 上点插件图标必现的白屏报错。
+  根因是 `configurationpage.html` 当时是一篇完整 HTML 文档（`<!DOCTYPE html><html><head>…<body>`），
+  而 Emby 的前端是把插件页 HTML **原样注入**成一个片段，再由 `viewmanager.loadView()` →
+  `normalizeNewView()` 用 `document.createElement('div').innerHTML = html` 后
+  `querySelector('.view, div[data-role="page"]')` 取视图元素。取不到 → `view` 为 `null` →
+  紧接着 `view.getAttribute('data-require')` 抛错，页面全白。
+  现在 HTML 改成**纯页面片段**：以 `<div id="StrmGuardPage" data-role="page" …>` 开头，没有 doctype/html/head/body 外壳
+- **侧边栏入口**：`PluginPageInfo` 增加 `EnableInMainMenu = true`、`DisplayName = "STRM Guard"`、
+  `MenuSection = "advanced"`、`MenuIcon = "video_settings"`。依据是 4.10 的
+  `modules/navdrawer/navdrawercontent.js`：它只收 `getConfigurationPages({EnableInMainMenu:true})` 的返回，
+  并且 `pluginItem.MenuSection !== "advanced"` 的会被过滤掉（`"advanced"` 必须小写，写 `"Advanced"` 会掉到无分组桶，
+  排在「元数据管理器」下面一格）
+- **页面控制器单独注册**：HTML 里写的是 `data-controller="__plugin/strmguardpagejs"`，
+  这是 `pluginmanager.getConfigurationResourceUrl("strmguardpagejs")` → `web/configurationpage?name=strmguardpagejs`。
+  0.1.5 只注册了 HTML 页，`strmguardpagejs` 这个名字根本没登记，前端 `require()` 404，页面只剩一堆点不动的控件。
+  现在 `GetPages()` 返回两条：`configurationpage`（`IsMainConfigPage=true`，控制器页必须排在后面，
+  否则「插件」列表的 tile 会把 JS 当成配置页链接）+ `strmguardpagejs`
+- **控制器不再依赖 `baseView` 模块 id**：`define(['baseView'], …)` 在 4.10 的 dashboard-ui 里并不存在这个模块名
+  （真实路径是 `modules/viewmanager/baseview.js`）。现在写成 `define([], function(){ return function(view){ … } })`，
+  由 `viewmanager` 的 `addMethodsToPluginControllerFactory()` 自动用 baseview 包一层——它判断的条件正是
+  「原型上没有 `onResume`/`onPause`」，所以这样写反而拿到了完整生命周期
+- **DOM 查询收敛到当前 view**：原来全部走 `document.getElementById`，退出再进会命中上一个视图的残留节点。
+  现在统一走 `$id()/$$()`（内部 `currentView.querySelector`），重复进入不会重复绑定
+- **状态库落盘位置修正**：`Plugin.DataFolderPath` 改到 `applicationPaths.DataPath/StrmGuard`。
+  部分发行版的 `BasePlugin.DataFolderPath` 为空，插件会退回容器 `/tmp`，重启即丢（`state.xml`、多版本 CSV、体检记录都受影响）
+- 实机验证：4.9.0.38 与 4.10.2.0 上 `GET /web/configurationpages?Name=configurationpage` 均返回
+  `{"Name":"configurationpage","EnableInMainMenu":true,"MenuSection":"advanced","MenuIcon":"video_settings",…}`；
+  `GET /web/configurationpage?name=configurationpage` 首字节已是 `<div`；`name=strmguardpagejs` 返回 `define([], …)`
+- 升级提醒：**页面 HTML/JS 会被浏览器强缓存**，换包重启后请 `Ctrl+Shift+R`（手机浏览器清缓存或用隐身窗口）再看，
+  否则可能仍然看到旧的报错
 
 ### 0.1.5
 

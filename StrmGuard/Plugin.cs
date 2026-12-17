@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Model.Plugins;
@@ -17,10 +18,33 @@ namespace StrmGuard
 
         private readonly Guid _id = new Guid("9f2c1d5a-6b34-4c8e-9a11-7d3f0c2b6a41");
 
+        /// <summary>
+        /// 状态库（state.xml）、多版本报告、服务端体检记录都落在这里。
+        /// 不能依赖 BasePlugin.DataFolderPath：它在部分发行版里为空，
+        /// 插件会退回到容器 /tmp，重启即丢（0.1.6 修复）。
+        /// </summary>
+        private readonly string _dataFolder;
+
+        public new string DataFolderPath
+        {
+            get { return _dataFolder; }
+        }
+
         public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer)
             : base(applicationPaths, xmlSerializer)
         {
             Instance = this;
+
+            try
+            {
+                var dir = Path.Combine(applicationPaths.DataPath, "StrmGuard");
+                Directory.CreateDirectory(dir);
+                _dataFolder = dir;
+            }
+            catch (Exception)
+            {
+                _dataFolder = null;
+            }
         }
 
         public override string Name
@@ -46,9 +70,21 @@ namespace StrmGuard
                 new PluginPageInfo
                 {
                     Name = "configurationpage",
+                    DisplayName = "STRM Guard",
                     EmbeddedResourcePath = ns + ".Configuration.configurationpage.html",
                     IsMainConfigPage = true,
-                    EnableInMainMenu = false
+                    // 和管理台里的「神医助手」一样进左侧边栏，不然只能从「插件」列表里点进去
+                    EnableInMainMenu = true,
+                    MenuSection = "advanced",
+                    MenuIcon = "video_settings"
+                },
+                // 页面脚本：HTML 里 data-controller="__plugin/strmguardpagejs" 指向这里
+                new PluginPageInfo
+                {
+                    Name = "strmguardpagejs",
+                    DisplayName = "STRM Guard",
+                    EmbeddedResourcePath = ns + ".Configuration.configurationpage.js",
+                    IsMainConfigPage = false
                 }
             };
         }
