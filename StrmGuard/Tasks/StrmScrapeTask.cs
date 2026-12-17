@@ -255,23 +255,152 @@ namespace StrmGuard.Tasks
                 return false;
             }
 
+            // ── v0.3 多源聚合：TMDB 打底，豆瓣补中文评分/简介，OMDb 补 IMDb 评分，Fanart.tv 补 logo ──
+            var douban = await TryDoubanAsync(parsed, cfg, cancellationToken).ConfigureAwait(false);
+            var omdb = await TryOmdbAsync(movieDetail, parsed, cfg, cancellationToken).ConfigureAwait(false);
+            var fanart = await TryFanartAsync(movieDetail, cfg, cancellationToken).ConfigureAwait(false);
+
+            var merged = MetadataAggregator.Build(movieDetail, douban, omdb, fanart, cfg)
+                         ?? MetadataAggregator.Build(movieDetail, null, null, null, cfg);
+
+            if (merged == null)
+            {
+                return false;
+            }
+
             if (cfg.WriteNfo)
             {
-                var xml = NfoWriter.BuildMovieNfo(movieDetail);
+                var xml = NfoWriter.BuildMovieNfo(merged);
                 NfoWriter.WriteSiblingNfo(item.Path, xml, cfg.OverwriteExistingNfo, true);
             }
 
             if (cfg.DownloadImages)
             {
-                await DownloadArtworkAsync(movieDetail, item.Path, cfg, cancellationToken).ConfigureAwait(false);
+                await DownloadArtworkAsync(merged, item.Path, cfg, cancellationToken).ConfigureAwait(false);
             }
 
-            record.TmdbId = movie.id.ToString();
+            record.TmdbId = merged.TmdbId;
+            record.ImdbId = merged.ImdbId;
+            record.DoubanId = merged.DoubanId;
             record.Status = "ok";
             return true;
         }
 
-        private async Task DownloadArtworkAsync(TmdbMovie movie, string strmPath, PluginConfiguration cfg, CancellationToken cancellationToken)
+        private async Task<DoubanSubject> TryDoubanAsync(ParsedName parsed, PluginConfiguration cfg, CancellationToken cancellationToken)
+        {
+            if (!cfg.EnableDouban || string.IsNullOrWhiteSpace(parsed.Title))
+            {
+                return null;
+            }
+
+            try
+            {
+                var client = new DoubanClient(_httpClient, _jsonSerializer, _logger);
+                var candidates = await client.SearchAsync(parsed.Title, cancellationToken).ConfigureAwait(false);
+                var pick = DoubanClient.PickBest(candidates, parsed.Title, parsed.Year);
+                if (pick == null)
+                {
+                    return null;
+                }
+
+                DoubanSubject subject = null;
+                if (cfg.DoubanFetchDetail)
+                {
+                    subject = await client.GetSubjectAsync(pick.id, cancellationToken).ConfigureAwait(false);
+                }
+
+                if (subject == null)
+                {
+                    subject = new DoubanSubject
+                    {
+                        Id = pick.id,
+                        Title = pick.title,
+                        Year = pick.YearValue,
+                        PosterUrl = pick.img
+                    };
+                }
+
+                // 豆瓣对高频访问更敏感，命中后按 DoubanPerMinute 让一让
+                await Task.Delay(DoubanIntervalMs(cfg), cancellationToken).ConfigureAwait(false);
+                return subject;
+            }
+            catch (RiskControlException)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.Debug("STRM Guard: 豆瓣补充失败 {0} - {1}", parsed.Title, ex.Message);
+                return null;
+            }
+        }
+
+        private async Task<OmdbMovie> TryOmdbAsync(TmdbMovie movie, ParsedName parsed, PluginConfiguration cfg, CancellationToken cancellationToken)
+        {
+            if (!cfg.EnableOmdb || string.IsNullOrWhiteSpace(cfg.OmdbApiKey))
+            {
+                return null;
+            }
+
+            try
+            {
+                var client = new OmdbClient(_httpClient, _jsonSerializer, _logger);
+                return await client.GetAsync(movie == null ? null : movie.imdb_id, parsed.Title, parsed.Year, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (RiskControlException)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.Debug("STRM Guard: OMDb 补充失败 - {0}", ex.Message);
+                return null;
+            }
+        }
+
+        private async Task<FanartResult> TryFanartAsync(TmdbMovie movie, PluginConfiguration cfg, CancellationToken cancellationToken)
+        {
+            if (!cfg.EnableFanart || string.IsNullOrWhiteSpace(cfg.FanartApiKey) || movie == null || movie.id <= 0)
+            {
+                return null;
+            }
+
+            try
+            {
+                var client = new FanartClient(_httpClient, _jsonSerializer, _logger);
+                return await client.GetAsync(movie.id, cancellationToken).ConfigureAwait(false);
+            }
+            catch (RiskControlException)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.Debug("STRM Guard: Fanart.tv 补充失败 - {0}", ex.Message);
+                return null;
+            }
+        }
+
+        private static int DoubanIntervalMs(PluginConfiguration cfg)
+        {
+            var perMinute = cfg.DoubanPerMinute < 1 ? 6 : cfg.DoubanPerMinute;
+            return (int)Math.Ceiling(60000.0 / perMinute);
+        }
+
+        private async Task DownloadArtworkAsync(MergedMovie movie, string strmPath, PluginConfiguration cfg, CancellationToken cancellationToken)
         {
             var dir = Path.GetDirectoryName(strmPath);
             if (string.IsNullOrEmpty(dir))
@@ -281,18 +410,23 @@ namespace StrmGuard.Tasks
 
             var baseName = Path.GetFileNameWithoutExtension(strmPath);
 
-            var poster = TmdbClient.ImageUrl(cfg.PosterSize, movie.poster_path);
-            if (!string.IsNullOrWhiteSpace(poster))
+            if (!string.IsNullOrWhiteSpace(movie.PosterUrl))
             {
-                await SaveImageAsync(poster, Path.Combine(dir, "poster.jpg"), cfg.OverwriteExistingPoster, cancellationToken).ConfigureAwait(false);
-                await SaveImageAsync(poster, Path.Combine(dir, baseName + "-poster.jpg"), cfg.OverwriteExistingPoster, cancellationToken).ConfigureAwait(false);
+                await SaveImageAsync(movie.PosterUrl, Path.Combine(dir, "poster.jpg"), cfg.OverwriteExistingPoster, cancellationToken).ConfigureAwait(false);
+                await SaveImageAsync(movie.PosterUrl, Path.Combine(dir, baseName + "-poster.jpg"), cfg.OverwriteExistingPoster, cancellationToken).ConfigureAwait(false);
             }
 
-            var backdrop = TmdbClient.ImageUrl(cfg.BackdropSize, movie.backdrop_path);
+            var backdrop = movie.BackdropUrl;
             if (!string.IsNullOrWhiteSpace(backdrop))
             {
                 await SaveImageAsync(backdrop, Path.Combine(dir, "fanart.jpg"), cfg.OverwriteExistingPoster, cancellationToken).ConfigureAwait(false);
                 await SaveImageAsync(backdrop, Path.Combine(dir, baseName + "-fanart.jpg"), cfg.OverwriteExistingPoster, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (cfg.WriteClearlogo && !string.IsNullOrWhiteSpace(movie.LogoUrl))
+            {
+                await SaveImageAsync(movie.LogoUrl, Path.Combine(dir, "clearlogo.png"), cfg.OverwriteExistingPoster, cancellationToken).ConfigureAwait(false);
+                await SaveImageAsync(movie.LogoUrl, Path.Combine(dir, baseName + "-clearlogo.png"), cfg.OverwriteExistingPoster, cancellationToken).ConfigureAwait(false);
             }
         }
 

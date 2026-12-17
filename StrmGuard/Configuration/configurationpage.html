@@ -151,6 +151,51 @@
     </div>
 
     <div class="sg-section">
+        <h2>多源刮削（TMDB + 豆瓣 + OMDb + Fanart.tv）</h2>
+        <div class="sg-row"><label>豆瓣评分/简介</label><input type="checkbox" id="EnableDouban" />
+            <div class="sg-hint">按标题搜索豆瓣，取最接近条目；评分写进 NFO 的 ratings，简介补中文。请求走浏览器 UA，命中后按「豆瓣每分钟」限速。</div>
+        </div>
+        <div class="sg-row"><label>抓取豆瓣条目详情</label><input type="checkbox" id="DoubanFetchDetail" />
+            <div class="sg-hint">关闭则只用搜索接口返回的 id/标题/年份，请求量减半但拿不到简介和评分。</div>
+        </div>
+        <div class="sg-row"><label>豆瓣每分钟请求数</label><input type="number" id="DoubanPerMinute" min="1" max="30" />
+            <div class="sg-hint">建议 6；豆瓣对高频 IP 会返回 403 并要求验证，触发后本任务会熔断并记日志。</div>
+        </div>
+        <div class="sg-row"><label>OMDb 评分</label><input type="checkbox" id="EnableOmdb" />
+            <div class="sg-hint">免费 key 每天 1000 次；拿 IMDb 评分与分级（mpaa）。</div>
+        </div>
+        <div class="sg-row"><label>OMDb API Key</label><input type="password" id="OmdbApiKey" placeholder="http://www.omdbapi.com/apikey.aspx" /></div>
+        <div class="sg-row"><label>Fanart.tv 图片</label><input type="checkbox" id="EnableFanart" />
+            <div class="sg-hint">补 clearlogo（透明台标/片名 logo）和高清背景图，Emby 封面墙明显更好看。</div>
+        </div>
+        <div class="sg-row"><label>Fanart.tv API Key</label><input type="password" id="FanartApiKey" /></div>
+        <div class="sg-row"><label>背景图优先用 Fanart</label><input type="checkbox" id="PreferFanartBackdrop" />
+            <div class="sg-hint">默认 TMDB 背景优先；勾上则 Fanart 背景优先（通常分辨率更高、无水印）。</div>
+        </div>
+        <div class="sg-row"><label>写 clearlogo.png</label><input type="checkbox" id="WriteClearlogo" />
+            <div class="sg-hint">与 poster/fanart 同目录，命名 clearlogo.png + 「文件名-clearlogo.png」。</div>
+        </div>
+    </div>
+
+    <div class="sg-section">
+        <h2>局域网代理（302 跳转 / 签名直链）</h2>
+        <div class="sg-row"><label>启用局域网代理</label><input type="checkbox" id="EnableLanProxy" />
+            <div class="sg-hint">把播放请求变成 <code>http://内网地址:8096/StrmGuard/Proxy?p=..&amp;e=..&amp;k=..</code>，
+                由插件现场读 strm 最新直链再 302 过去。好处：直链过期不用重扫；坏处：多一跳、需服务端能访问到直链。</div>
+        </div>
+        <div class="sg-row"><label>代理地址前缀</label><input type="text" id="ProxyBaseUrl" placeholder="http://192.168.1.10:8096" />
+            <div class="sg-hint">留空则用 Emby 服务配置里的本机地址；公网访问请填反代后的地址（Nginx/Caddy 需放行 /StrmGuard/Proxy）。</div>
+        </div>
+        <div class="sg-row"><label>签名密钥</label><input type="password" id="ProxySecret" placeholder="留空自动生成 32 字节随机密钥" />
+            <div class="sg-hint">HMAC-SHA256。换密钥后所有已发链接立即失效，谨慎操作。</div>
+        </div>
+        <div class="sg-row"><label>链接有效期（分钟）</label><input type="number" id="ProxyLinkTtlMinutes" min="5" /></div>
+        <div class="sg-row"><label>用 302 跳转</label><input type="checkbox" id="ProxyUseRedirect" />
+            <div class="sg-hint">关掉则直接返回直链文本（200），便于 curl 调试；播放器请保持开启。</div>
+        </div>
+    </div>
+
+    <div class="sg-section">
         <h2>播放感知与每日维护</h2>
         <div class="sg-row"><label>有人在看时不干活</label><input type="checkbox" id="PauseOnPlayback" />
             <div class="sg-hint">检测到任意会话正在播放，所有 strm 任务自动让路（静默时段同理）。</div>
@@ -209,14 +254,18 @@
             'QuietHoursEnabled', 'ProbeOnlyMissingStreams', 'WriteNfo', 'DownloadImages',
             'OverwriteExistingNfo', 'OverwriteExistingPoster', 'SubtitleSkipIfExists', 'SubtitleConvertToUtf8',
             'EnableMediaInfoCache', 'MediaInfoRestoreBeforeProbe', 'EnableMultiVersion', 'MultiVersionDryRun',
-            'MultiVersionRenameCompanions', 'EnablePosterFill', 'PauseOnPlayback', 'EnableMaintenance'];
+            'MultiVersionRenameCompanions', 'EnablePosterFill', 'PauseOnPlayback', 'EnableMaintenance',
+            'EnableDouban', 'DoubanFetchDetail', 'EnableOmdb', 'EnableFanart', 'PreferFanartBackdrop',
+            'WriteClearlogo', 'EnableLanProxy', 'ProxyUseRedirect'];
         var numberFields = ['InventoryBatchSize', 'InventoryBatchDelayMs', 'PerHostRequestsPerMinute',
             'StrictHostRequestsPerMinute', 'PerHostConcurrency', 'RequestTimeoutMs', 'BreakerFailureThreshold',
             'BreakerCooldownSeconds', 'QuietHoursStartHour', 'QuietHoursEndHour', 'ProbePerMinute',
-            'ProbeMaxPerRun', 'ScrapePerMinute', 'SubtitlePerMinute', 'MediaInfoCachePerRun', 'PosterFillPerRun'];
+            'ProbeMaxPerRun', 'ScrapePerMinute', 'SubtitlePerMinute', 'MediaInfoCachePerRun', 'PosterFillPerRun',
+            'DoubanPerMinute', 'ProxyLinkTtlMinutes'];
         var textFields = ['StrmRoots', 'ExcludeFolders', 'StrictHosts', 'TmdbApiKey', 'TmdbLanguage',
             'TmdbFallbackLanguage', 'PosterSize', 'BackdropSize', 'OpenSubtitlesApiKey',
-            'OpenSubtitlesUsername', 'OpenSubtitlesPassword', 'SubtitleLanguages'];
+            'OpenSubtitlesUsername', 'OpenSubtitlesPassword', 'SubtitleLanguages',
+            'OmdbApiKey', 'FanartApiKey', 'ProxyBaseUrl', 'ProxySecret'];
 
         function setStatus(text) {
             document.getElementById('sgStatus').textContent = text || '';

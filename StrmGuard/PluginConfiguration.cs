@@ -90,6 +90,38 @@ namespace StrmGuard
         public bool OverwriteExistingPoster = false;
         public int ScrapePerMinute = 20;             // TMDB 限制约 50 req/s，这里保守
 
+        // ───────────── 多源刮削（v0.3）─────────────
+        /// <summary>豆瓣：补中文简介/评分（无官方 API，走站点公开端点，可能偶发失败）。</summary>
+        public bool EnableDouban = false;
+        /// <summary>是否再抓一次条目页拿评分/评价人数（多一次请求）。</summary>
+        public bool DoubanFetchDetail = true;
+        public int DoubanPerMinute = 6;              // 豆瓣对高频访问更敏感，比对 TMDB 更保守
+        /// <summary>OMDb：补 IMDb 评分/分级/时长。</summary>
+        public bool EnableOmdb = false;
+        public string OmdbApiKey = "";
+        /// <summary>Fanart.tv：补透明 logo 与高清背景。</summary>
+        public bool EnableFanart = false;
+        public string FanartApiKey = "";
+        /// <summary>有 Fanart.tv 背景时优先用它（社区上传的背景通常比 TMDB 更适合做背景墙）。</summary>
+        public bool PreferFanartBackdrop = false;
+        /// <summary>下载 clearlogo.png（Emby 详情页左侧透明标题图）。</summary>
+        public bool WriteClearlogo = true;
+
+        // ───────────── 局域网代理（v0.3）─────────────
+        /// <summary>
+        /// 开启后插件提供带签名的代理地址：客户端只看到 Emby 地址，插件每次播放重新读 strm 拿最新直链。
+        /// 只对库里真实存在的 strm 路径发链接，不能代理任意 URL。
+        /// </summary>
+        public bool EnableLanProxy = false;
+        /// <summary>代理地址前缀，例如 http://192.168.1.10:8096 。留空则用 Emby 自己的 ServerConfiguration 里的地址。</summary>
+        public string ProxyBaseUrl = "";
+        /// <summary>签名密钥（32 字节 hex）。留空时插件首次使用自动生成并保存，不要手改成短串。</summary>
+        public string ProxySecret = "";
+        /// <summary>代理链接有效期（分钟）。默认 12 小时。</summary>
+        public int ProxyLinkTtlMinutes = 720;
+        /// <summary>代理命中时用 302 跳转（推荐）：客户端直连网盘，Emby 不搬流量。</summary>
+        public bool ProxyUseRedirect = true;
+
         // ───────────── 字幕 ─────────────
         public string OpenSubtitlesApiKey = "";
         public string OpenSubtitlesUsername = "";

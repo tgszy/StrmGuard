@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Configuration;
@@ -8,6 +9,7 @@ using MediaBrowser.Model.Logging;
 using MediaBrowser.Model.Services;
 using MediaBrowser.Model.Tasks;
 using StrmGuard.Core;
+using StrmGuard.Proxy;
 using StrmGuard.Tuning;
 
 namespace StrmGuard.Api
@@ -52,6 +54,30 @@ namespace StrmGuard.Api
     [Route("/StrmGuard/Maintenance", "POST", Summary = "立即做一次内存回收")]
     public class RunStrmGuardMaintenance : IReturn<object>
     {
+    }
+
+    [Route("/StrmGuard/Proxy", "GET", Summary = "局域网代理：校验签名后 302 到 strm 里的最新直链")]
+    public class ProxyPlayRequest : IReturnVoid, IRequiresRequest
+    {
+        /// <summary>由 Emby 的服务框架注入，用来直接写 302 / 403。</summary>
+        public IRequest Request { get; set; }
+
+        /// <summary>base64url 编码的 strm 绝对路径。</summary>
+        public string p { get; set; }
+
+        /// <summary>过期时间（UTC ticks）。</summary>
+        public string e { get; set; }
+
+        /// <summary>HMAC 签名。</summary>
+        public string k { get; set; }
+    }
+
+    [Route("/StrmGuard/Proxy/Link", "POST", Summary = "为指定 strm 生成局域网代理地址")]
+    public class CreateStrmGuardProxyLink : IReturn<object>, IRequiresRequest
+    {
+        public IRequest Request { get; set; }
+
+        public string Path { get; set; }
     }
 
     /// <summary>
@@ -276,6 +302,138 @@ namespace StrmGuard.Api
                 afterMb = result[1],
                 freedMb = result[0] - result[1]
             };
+        }
+
+        /// <summary>
+        /// 局域网代理入口。**这个路由不能要求 Emby 鉴权**——播放器不会带 api_key，
+        /// 安全性完全由签名（路径 + 过期时间 + 密钥）承担，所以它只能代理"库里真实存在的 strm"。
+        /// </summary>
+        public object Get(ProxyPlayRequest request)
+        {
+            var cfg = Plugin.Settings;
+            var runtime = StrmGuardRuntime.Current;
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
+
+            if (!cfg.EnableLanProxy)
+            {
+                return Forbid(request, "代理未开启");
+            }
+
+            string path;
+            string error;
+            var secret = ProxyLink.EnsureSecret(cfg);
+            if (!ProxyLink.Verify(request.p, request.e, request.k, secret, out path, out error))
+            {
+                return Forbid(request, error);
+            }
+
+            if (string.IsNullOrWhiteSpace(path) ||
+                !path.EndsWith(".strm", StringComparison.OrdinalIgnoreCase) ||
+                !File.Exists(path))
+            {
+                return Forbid(request, "路径无效");
+            }
+
+            var target = StrmFile.ReadTarget(path);
+            if (string.IsNullOrWhiteSpace(target) || !target.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            {
+                return Forbid(request, "strm 目标无效");
+            }
+
+            var record = runtime.State.GetOrAdd(path);
+            record.Target = target;
+            record.LastProxyUtcTicks = StrmRecord.Now;
+            runtime.State.Save();
+
+            _logger.Info("STRM Guard: 代理播放 {0} -> {1}", path, target);
+
+            var response = request.Request == null ? null : request.Request.Response;
+            if (response == null)
+            {
+                return new { ok = false, message = "无法获取响应上下文" };
+            }
+
+            if (cfg.ProxyUseRedirect)
+            {
+                response.Redirect(target);
+                return null;
+            }
+
+            response.StatusCode = 200;
+            response.ContentType = "text/plain; charset=utf-8";
+            return target;
+        }
+
+        private object Forbid(ProxyPlayRequest request, string reason)
+        {
+            _logger.Warn("STRM Guard: 代理请求被拒绝（{0}）", reason);
+            var response = request.Request == null ? null : request.Request.Response;
+            if (response != null)
+            {
+                response.StatusCode = 403;
+                response.ContentType = "text/plain; charset=utf-8";
+            }
+
+            return null;
+        }
+
+        public object Post(CreateStrmGuardProxyLink request)
+        {
+            var cfg = Plugin.Settings;
+            if (!cfg.EnableLanProxy)
+            {
+                return new { ok = false, message = "先在插件设置里开启「局域网代理」" };
+            }
+
+            var path = request == null ? null : request.Path;
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            {
+                return new { ok = false, message = "路径不存在：" + path };
+            }
+
+            var baseUrl = ProxyLink.ResolveBaseUrl(cfg);
+            if (string.IsNullOrWhiteSpace(baseUrl) && request.Request != null)
+            {
+                baseUrl = GuessBaseUrl(request.Request.AbsoluteUri);
+
+                // 记住这次请求看到的地址：之后播放时（没有请求上下文）就能直接拿来拼代理地址
+                if (!string.IsNullOrWhiteSpace(baseUrl))
+                {
+                    ProxyLink.LastKnownBaseUrl = baseUrl;
+                    _logger.Info("STRM Guard: 记住本机地址 {0}（建议在设置里把 ProxyBaseUrl 写死）", baseUrl);
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(baseUrl))
+            {
+                return new { ok = false, message = "请先填 ProxyBaseUrl，例如 http://192.168.1.10:8096" };
+            }
+
+            var secret = ProxyLink.EnsureSecret(cfg);
+            var url = ProxyLink.BuildUrl(baseUrl, path, secret, cfg.ProxyLinkTtlMinutes);
+
+            return new
+            {
+                ok = !string.IsNullOrWhiteSpace(url),
+                url,
+                expireMinutes = cfg.ProxyLinkTtlMinutes,
+                target = StrmFile.ReadTarget(path),
+                message = string.IsNullOrWhiteSpace(url) ? "生成失败" : "链接在有效期内可重复使用"
+            };
+        }
+
+        /// <summary>从请求地址推 base：http://host:port/StrmGuard/Proxy/Link → http://host:port</summary>
+        private static string GuessBaseUrl(string absoluteUri)
+        {
+            try
+            {
+                var uri = new Uri(absoluteUri);
+                return uri.Scheme + "://" + uri.Authority;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
         }
 
         public object Post(ResetStrmGuardState request)

@@ -14,6 +14,22 @@ namespace StrmGuard.Scrape
     /// </summary>
     public static class NfoWriter
     {
+        /// <summary>
+        /// XmlWriter 走 StringBuilder 时，XML 声明会写成 encoding="utf-16"（因为 StringWriter 报的是 UTF-16），
+        /// 而文件实际用 UTF-8 无 BOM 落盘，Kodi/Emby 读中文时容易乱码。这里强制声明成 utf-8。
+        /// </summary>
+        private sealed class Utf8StringWriter : StringWriter
+        {
+            public Utf8StringWriter(StringBuilder sb)
+                : base(sb, CultureInfo.InvariantCulture)
+            {
+            }
+
+            public override Encoding Encoding
+            {
+                get { return new UTF8Encoding(false); }
+            }
+        }
         public static string BuildMovieNfo(TmdbMovie movie)
         {
             if (movie == null)
@@ -30,7 +46,7 @@ namespace StrmGuard.Scrape
                 OmitXmlDeclaration = false
             };
 
-            using (var writer = XmlWriter.Create(sb, settings))
+            using (var writer = XmlWriter.Create(new Utf8StringWriter(sb), settings))
             {
                 writer.WriteStartDocument();
                 writer.WriteStartElement("movie");
@@ -123,6 +139,128 @@ namespace StrmGuard.Scrape
         /// 多源聚合后的电影 NFO：写多评分、多 uniqueid、分级。
         /// Emby 认 &lt;ratings&gt; 里的子项做"多评分来源"，主 &lt;rating&gt; 只放一个（默认源）。
         /// </summary>
+        public static string BuildMovieNfo(MergedMovie movie)
+        {
+            if (movie == null)
+            {
+                return null;
+            }
+
+            var sb = new StringBuilder();
+            var settings = new XmlWriterSettings
+            {
+                Indent = true,
+                IndentChars = "  ",
+                Encoding = new UTF8Encoding(false),
+                OmitXmlDeclaration = false
+            };
+
+            using (var writer = XmlWriter.Create(new Utf8StringWriter(sb), settings))
+            {
+                writer.WriteStartDocument();
+                writer.WriteStartElement("movie");
+
+                WriteElement(writer, "title", movie.Title);
+                WriteElement(writer, "originaltitle", movie.OriginalTitle);
+                WriteElement(writer, "sorttitle", movie.Title);
+                WriteElement(writer, "year", movie.Year.HasValue ? movie.Year.Value.ToString(CultureInfo.InvariantCulture) : "");
+                WriteElement(writer, "premiered", movie.ReleaseDate);
+                WriteElement(writer, "releasedate", movie.ReleaseDate);
+                WriteElement(writer, "plot", movie.Overview);
+                WriteElement(writer, "tagline", movie.Tagline);
+                WriteElement(writer, "runtime", movie.RuntimeMinutes.HasValue
+                    ? movie.RuntimeMinutes.Value.ToString(CultureInfo.InvariantCulture)
+                    : "");
+                WriteElement(writer, "status", movie.Status);
+                WriteElement(writer, "mpaa", movie.Rated);
+                WriteElement(writer, "language", movie.OriginalLanguage);
+
+                var primary = movie.PrimaryRating;
+                if (primary != null)
+                {
+                    WriteElement(writer, "rating", primary.Value.ToString("0.0", CultureInfo.InvariantCulture));
+                    if (primary.Votes.HasValue && primary.Votes.Value > 0)
+                    {
+                        WriteElement(writer, "votes", primary.Votes.Value.ToString(CultureInfo.InvariantCulture));
+                    }
+                }
+
+                if (movie.Ratings.Count > 0)
+                {
+                    writer.WriteStartElement("ratings");
+                    foreach (var rating in movie.Ratings)
+                    {
+                        writer.WriteStartElement("rating");
+                        writer.WriteAttributeString("name", rating.Source);
+                        writer.WriteAttributeString("max", rating.Max.ToString(CultureInfo.InvariantCulture));
+                        if (rating.IsDefault)
+                        {
+                            writer.WriteAttributeString("default", "true");
+                        }
+
+                        WriteElement(writer, "value", rating.Value.ToString("0.0", CultureInfo.InvariantCulture));
+                        if (rating.Votes.HasValue && rating.Votes.Value > 0)
+                        {
+                            WriteElement(writer, "votes", rating.Votes.Value.ToString(CultureInfo.InvariantCulture));
+                        }
+
+                        writer.WriteEndElement();
+                    }
+
+                    writer.WriteEndElement();
+                }
+
+                foreach (var genre in movie.Genres.Where(g => !string.IsNullOrWhiteSpace(g)).Distinct())
+                {
+                    WriteElement(writer, "genre", genre);
+                }
+
+                WriteElement(writer, "studio", movie.Studio);
+
+                if (!string.IsNullOrWhiteSpace(movie.ImdbId))
+                {
+                    WriteElement(writer, "imdbid", movie.ImdbId);
+                    WriteUniqueId(writer, "imdb", movie.ImdbId);
+                }
+
+                if (!string.IsNullOrWhiteSpace(movie.TmdbId))
+                {
+                    WriteElement(writer, "tmdbid", movie.TmdbId);
+                    WriteUniqueId(writer, "tmdb", movie.TmdbId);
+                }
+
+                if (!string.IsNullOrWhiteSpace(movie.DoubanId))
+                {
+                    WriteUniqueId(writer, "douban", movie.DoubanId);
+                }
+
+                foreach (var director in movie.Directors.Where(d => !string.IsNullOrWhiteSpace(d)).Distinct())
+                {
+                    WriteElement(writer, "director", director);
+                }
+
+                foreach (var writerName in movie.Writers.Where(w => !string.IsNullOrWhiteSpace(w)).Distinct().Take(3))
+                {
+                    WriteElement(writer, "credits", writerName);
+                }
+
+                foreach (var actor in movie.Actors.Where(a => a != null && !string.IsNullOrWhiteSpace(a.Name)))
+                {
+                    writer.WriteStartElement("actor");
+                    WriteElement(writer, "name", actor.Name);
+                    WriteElement(writer, "role", actor.Role);
+                    WriteElement(writer, "order", actor.Order.ToString(CultureInfo.InvariantCulture));
+                    WriteElement(writer, "thumb", actor.Thumb);
+                    writer.WriteEndElement();
+                }
+
+                writer.WriteEndElement();
+                writer.WriteEndDocument();
+            }
+
+            return sb.ToString();
+        }
+
         public static string BuildEpisodeNfo(string seriesTitle, int? year, TmdbEpisode episode)
         {
             var sb = new StringBuilder();
@@ -133,7 +271,7 @@ namespace StrmGuard.Scrape
                 Encoding = new UTF8Encoding(false)
             };
 
-            using (var writer = XmlWriter.Create(sb, settings))
+            using (var writer = XmlWriter.Create(new Utf8StringWriter(sb), settings))
             {
                 writer.WriteStartDocument();
                 writer.WriteStartElement("episodedetails");
@@ -265,4 +403,3 @@ namespace StrmGuard.Scrape
         }
     }
 }
-

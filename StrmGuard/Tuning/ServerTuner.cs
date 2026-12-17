@@ -86,8 +86,8 @@ namespace StrmGuard.Tuning
 
             // ── 1. 库数据库连接数：4.9 起是多连接池，每条连接各自一份 cache
             var recommendedConnections = health.CpuCount >= 8 ? 5 : health.CpuCount >= 4 ? 4 : 3;
-            health.Items.Add(Item("MaxLibraryDbConnections", "库数据库连接数",
-                cfg.MaxLibraryDbConnections, recommendedConnections,
+            health.Items.Add(Item(ServerConfigCompat.LibraryConnectionsKey, "库数据库连接数",
+                ServerConfigCompat.GetLibraryConnections(cfg), recommendedConnections,
                 "4.9 起每条连接各占一份 SQLite cache；在 " + health.CpuCount + " 核机器上 " + recommendedConnections +
                 " 够用，调大会成倍吃内存（论坛实测 20 会使内存翻数倍）", true));
 
@@ -152,9 +152,9 @@ namespace StrmGuard.Tuning
                 health.Warnings.Add("进程占用 " + health.WorkingSetMb + " MB，已超过可用内存的 75%，先降并发再考虑加内存");
             }
 
-            if (cfg.MaxLibraryDbConnections >= 10)
+            if (ServerConfigCompat.GetLibraryConnections(cfg) >= 10)
             {
-                health.Warnings.Add("MaxLibraryDbConnections=" + cfg.MaxLibraryDbConnections +
+                health.Warnings.Add(ServerConfigCompat.LibraryConnectionsKey + "=" + ServerConfigCompat.GetLibraryConnections(cfg) +
                                     " 偏大，4.9 / 4.10 上这都是常见的「内存被吃光」原因之一");
             }
 
@@ -201,7 +201,8 @@ namespace StrmGuard.Tuning
                 switch (item.Key)
                 {
                     case "MaxLibraryDbConnections":
-                        cfg.MaxLibraryDbConnections = value;
+                    case "MaxLibraryDatabaseConnections":
+                        ServerConfigCompat.SetLibraryConnections(cfg, value);
                         break;
                     case "DatabaseCacheSizeMB":
                         cfg.DatabaseCacheSizeMB = value;

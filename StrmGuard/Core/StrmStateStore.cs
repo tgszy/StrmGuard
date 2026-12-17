@@ -32,8 +32,16 @@ namespace StrmGuard.Core
 
         public long LastSubtitleUtcTicks { get; set; }
 
-        /// <summary>最近一次刮削命中的 TMDB id（用于排查「刮错了」）。</summary>
+        /// <summary>最近一次通过局域网代理播放的时间（用来判断哪些条目真的在被看）。</summary>
+        public long LastProxyUtcTicks { get; set; }
+
         public string TmdbId { get; set; }
+
+        /// <summary>IMDb id（tt 开头），来自 TMDB 或 OMDb。</summary>
+        public string ImdbId { get; set; }
+
+        /// <summary>豆瓣条目 id，多源刮削时记下来，方便人工核对。</summary>
+        public string DoubanId { get; set; }
 
         public string LastError { get; set; }
 
