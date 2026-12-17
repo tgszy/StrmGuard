@@ -95,7 +95,7 @@ namespace StrmGuard.Tasks
                 return;
             }
 
-            if (string.IsNullOrWhiteSpace(cfg.OpenSubtitlesApiKey))
+            if (ApiKeyPool.Effective(cfg.OpenSubtitlesKeyPoolEnabled, cfg.OpenSubtitlesApiKey, cfg.OpenSubtitlesApiKeys).Length == 0)
             {
                 _logger.Warn("STRM Guard: 未配置 OpenSubtitles Api-Key，字幕任务跳过");
                 return;

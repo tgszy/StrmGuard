@@ -38,6 +38,27 @@ namespace StrmGuard.Core
         }
 
         /// <summary>
+        /// 拿到库里所有剧集（Series）条目（按「媒体库范围」过滤）。
+        /// 0.1.20 新增：剧集海报挂在 Series 上，而 GetStrmItems 里刻意排除了 Series，
+        /// 所以剧集库之前永远是 0 张海报。
+        /// </summary>
+        public static List<BaseItem> GetSeriesItems(ILibraryManager libraryManager)
+        {
+            var query = new InternalItemsQuery
+            {
+                HasPath = true,
+                Recursive = true,
+                IncludeItemTypes = new[] { "Series" }
+            };
+
+            var items = libraryManager.GetItemList(query);
+            var scope = LibraryScope.ResolveScopePaths(Plugin.Settings, libraryManager);
+            return items
+                .Where(i => i != null && !string.IsNullOrWhiteSpace(i.Path) && LibraryScope.InScope(i.Path, scope))
+                .ToList();
+        }
+
+        /// <summary>
         /// 扫描根目录：优先用配置，配置为空时退回媒体库路径；最后与「媒体库范围」求交集。
         /// </summary>
         public static List<string> ResolveRoots(PluginConfiguration cfg, ILibraryManager libraryManager)

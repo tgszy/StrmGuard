@@ -55,16 +55,86 @@ define([], function () {
             'EnableMediaInfoCache', 'MediaInfoRestoreBeforeProbe', 'EnableMultiVersion', 'MultiVersionDryRun',
             'MultiVersionRenameCompanions', 'EnablePosterFill', 'PauseOnPlayback', 'EnableMaintenance',
             'EnableDouban', 'DoubanFetchDetail', 'EnableOmdb', 'EnableFanart', 'PreferFanartBackdrop',
-            'WriteClearlogo', 'OutboundProxyEnabled', 'ScrapeSkipLocalNfo'];
+            'WriteClearlogo', 'OutboundProxyEnabled', 'ScrapeSkipLocalNfo',
+            'TmdbKeyPoolEnabled', 'OpenSubtitlesKeyPoolEnabled', 'FanartKeyPoolEnabled', 'OmdbKeyPoolEnabled'];
         var numberFields = ['InventoryBatchSize', 'InventoryBatchDelayMs', 'PerHostRequestsPerMinute',
             'StrictHostRequestsPerMinute', 'PerHostConcurrency', 'RequestTimeoutMs', 'BreakerFailureThreshold',
             'BreakerCooldownSeconds', 'QuietHoursStartHour', 'QuietHoursEndHour', 'ProbePerMinute',
-            'ProbeMaxPerRun', 'ProbeTimeoutSeconds', 'ProbeRetryHours', 'ScrapePerMinute', 'ScrapeMaxPerRun', 'SubtitlePerMinute', 'MediaInfoCachePerRun', 'PosterFillPerRun',
+            'ProbeMaxPerRun', 'ProbeTimeoutSeconds', 'ProbeRetryHours', 'ScrapePerMinute', 'ScrapeMaxPerRun', 'ScrapeSeriesPerRun', 'SubtitlePerMinute', 'MediaInfoCachePerRun', 'PosterFillPerRun',
             'DoubanPerMinute'];
         var textFields = ['StrmRoots', 'ExcludeFolders', 'StrictHosts', 'TmdbApiKey', 'TmdbLanguage',
             'TmdbFallbackLanguage', 'PosterSize', 'BackdropSize', 'OpenSubtitlesApiKey',
             'OpenSubtitlesUsername', 'OpenSubtitlesPassword', 'SubtitleLanguages',
-            'OmdbApiKey', 'FanartApiKey', 'TmdbApiBase', 'TmdbImageBase', 'OutboundProxyUrl', 'OutboundProxyMode', 'OutboundProxyHosts', 'MultiVersionMode', 'ProbeToolPath'];
+            'OmdbApiKey', 'FanartApiKey', 'TmdbApiBase', 'TmdbImageBase', 'OutboundProxyUrl', 'OutboundProxyMode', 'OutboundProxyHosts', 'MultiVersionMode', 'ProbeToolPath',
+            'TmdbApiKeys', 'OpenSubtitlesApiKeys', 'FanartApiKeys', 'OmdbApiKeys',
+            'ScrapeSeriesScopes', 'ScrapeLanguages'];
+
+        // 剧集刮削范围 / 语言：勾选顺序即优先级，最终存成逗号串（0.1.23）
+        var langOrder = [];
+
+        function renderLangOrder() {
+            var hidden = $id('ScrapeLanguages');
+            var box = $id('sgLangOrder');
+            if (hidden) { hidden.value = langOrder.join(','); }
+            if (box) {
+                box.innerHTML = langOrder.length
+                    ? '已选顺序：<b>' + langOrder.join(' › ') + '</b>（第一项为主语言，其余按顺序兜底）'
+                    : '还没选语言，默认按 zh-CN › zh-TW › en-US 走';
+            }
+        }
+
+        function pullScopeUi() {
+            var hidden = $id('ScrapeLanguages');
+            var parts = (hidden && hidden.value ? hidden.value : '').split(',');
+            langOrder = [];
+            parts.forEach(function (v) {
+                v = (v || '').trim();
+                if (v && langOrder.indexOf(v) < 0) { langOrder.push(v); }
+            });
+            var nodes = document.querySelectorAll('#sgLangPick input.sg-lang');
+            for (var i = 0; i < nodes.length; i++) {
+                nodes[i].checked = langOrder.indexOf(nodes[i].value) >= 0;
+                if (nodes[i].parentNode) { nodes[i].parentNode.className = nodes[i].checked ? 'on' : ''; }
+            }
+            renderLangOrder();
+            var scopes = ($id('ScrapeSeriesScopes') || {}).value || '';
+            var picked = scopes.split(',');
+            var snodes = document.querySelectorAll('#sgScopePick input.sg-sscope');
+            for (var j = 0; j < snodes.length; j++) {
+                snodes[j].checked = picked.indexOf(snodes[j].value) >= 0;
+                if (snodes[j].parentNode) { snodes[j].parentNode.className = snodes[j].checked ? 'on' : ''; }
+            }
+        }
+
+        function pushScopeUi() {
+            var hidden = $id('ScrapeSeriesScopes');
+            if (!hidden) { return; }
+            var vals = [];
+            var snodes = document.querySelectorAll('#sgScopePick input.sg-sscope');
+            for (var i = 0; i < snodes.length; i++) {
+                if (snodes[i].checked) { vals.push(snodes[i].value); }
+            }
+            hidden.value = vals.join(',');
+        }
+
+        document.addEventListener('change', function (e) {
+            var t = e.target;
+            if (t && t.classList && t.classList.contains('sg-lang')) {
+                var v = t.value;
+                if (t.checked) {
+                    if (langOrder.indexOf(v) < 0) { langOrder.push(v); }
+                } else {
+                    var idx = langOrder.indexOf(v);
+                    if (idx >= 0) { langOrder.splice(idx, 1); }
+                }
+                if (t.parentNode) { t.parentNode.className = t.checked ? 'on' : ''; }
+                renderLangOrder();
+            }
+            if (t && t.classList && t.classList.contains('sg-sscope')) {
+                if (t.parentNode) { t.parentNode.className = t.checked ? 'on' : ''; }
+                pushScopeUi();
+            }
+        });
 
         function setStatus(text) {
             var node = $id('sgStatus');
@@ -86,7 +156,9 @@ define([], function () {
                     var input = $id(f);
                     if (input && config[f] !== undefined && config[f] !== null) { input.value = config[f]; }
                 });
+                pullScopeUi();
                 setStatus('配置已载入');
+                syncPools();
             }, function () {
                 setStatus('读取配置失败');
             });
@@ -111,7 +183,10 @@ define([], function () {
                 ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
                     Dashboard.processPluginConfigurationUpdateResult(result);
                     setStatus('已保存（部分改动需重启 Emby 生效）');
+                    syncPools();
                     loadLibraries();
+                    // 代理开关/地址变了就重新覆盖一遍内置抓取器：开了打补丁，关了还原直连
+                    applyProviderProxy(true);
                 }, function () {
                     setStatus('保存失败');
                 });
@@ -160,13 +235,18 @@ define([], function () {
         }
 
         function reset(what) {
-            setStatus('重置中：' + what);
+            var label = what === 'failed' ? '失败条目' : (what === 'breakers' ? '熔断器' : what);
+            setStatus('重置中：' + label);
             ApiClient.ajax({
                 type: 'POST',
                 url: ApiClient.getUrl('StrmGuard/Reset'),
                 data: JSON.stringify({ What: what }),
                 contentType: 'application/json'
-            }).then(function () {
+            }).then(function (r) {
+                if (r && typeof r.affected === 'number') {
+                    setStatus('已重置' + label + '：影响 ' + r.affected + ' 条记录' +
+                        (what === 'failed' ? '，可以点「刮削」立即重试' : ''));
+                }
                 refreshStatus();
             });
         }
@@ -779,6 +859,70 @@ define([], function () {
             });
         }
 
+        // ─────────────── 内置抓取器代理覆盖（0.1.21，作用范围同神医助手） ───────────────
+        // 插件只给自己发请求走代理是不够的：Emby 内置的 TheMovieDb 抓取器有自己的 IHttpClient。
+        // 这里把它的 HttpClient 字段换成一个「公网走代理、内网直连」的装饰器，原生刮削才会真正复活。
+
+        function renderProviderProxy(d) {
+            var state = $id('sgProxyProviderState');
+            var out = $id('sgProxyProviderResult');
+            var patch = (d && d.patch) || {};
+            var patched = patch.patched || 0;
+
+            if (state) {
+                if (patched > 0) {
+                    state.textContent = '已覆盖 ' + patched + ' 个内置抓取器';
+                    state.style.color = '#5fbf7f';
+                } else if (patch.enabled) {
+                    state.textContent = '尚未覆盖（点左侧按钮应用）';
+                    state.style.color = '#e0a37b';
+                } else {
+                    state.textContent = '代理未启用，内置抓取器直连';
+                    state.style.color = '';
+                }
+            }
+
+            if (out && patch.message) {
+                out.textContent = patch.message;
+                out.style.color = patched > 0 ? '#5fbf7f' : '';
+            }
+        }
+
+        function loadProviderProxyState() {
+            ApiClient.getJSON(ApiClient.getUrl('StrmGuard/Proxy/Providers')).then(function (d) {
+                renderProviderProxy(d);
+            }, function () {
+                var state = $id('sgProxyProviderState');
+                if (state) { state.textContent = '状态接口不可用'; }
+            });
+        }
+
+        function applyProviderProxy(silent) {
+            var btn = $id('sgProxyApplyProviders');
+            var out = $id('sgProxyProviderResult');
+            if (btn) { btn.disabled = true; }
+            if (out && !silent) {
+                out.textContent = '正在给内置抓取器套代理…';
+                out.style.color = '';
+            }
+
+            serverPost('StrmGuard/Proxy/Providers/Apply', {}).then(function (r) {
+                var d = typeof r === 'string' ? JSON.parse(r) : r;
+                renderProviderProxy(d);
+                if (out && !(d && d.patch && d.patch.message)) {
+                    out.textContent = d && d.ok ? '已应用到内置抓取器' : '没有找到可覆盖的抓取器（查看 Emby 日志）';
+                    out.style.color = d && d.ok ? '#5fbf7f' : '#e0a37b';
+                }
+                if (btn) { btn.disabled = false; }
+            }, function () {
+                if (out) {
+                    out.textContent = '应用失败：请求没发出去（查看 Emby 日志）';
+                    out.style.color = '#e06b6b';
+                }
+                if (btn) { btn.disabled = false; }
+            });
+        }
+
         function testOpenSubtitles() {
             var btn = $id('sgOpenSubTest');
             var out = $id('sgOpenSubResult');
@@ -804,6 +948,122 @@ define([], function () {
                 }
                 if (btn) { btn.disabled = false; }
             });
+        }
+
+        // ─────────────── API Key 账号池（0.1.19） ───────────────
+        // 设计：折叠块里先放「是否启用」，勾上才显示备用 key 输入框和测试按钮。
+        // 主 key 仍用上面各自的原输入框，备用 key 单独一个 textarea（一行一个）。
+        var POOL_SOURCES = {
+            tmdb: { flag: 'TmdbKeyPoolEnabled', key: 'TmdbApiKey', extras: 'TmdbApiKeys', body: 'sgPoolBody-tmdb', out: 'sgPoolRes-tmdb' },
+            opensubtitles: { flag: 'OpenSubtitlesKeyPoolEnabled', key: 'OpenSubtitlesApiKey', extras: 'OpenSubtitlesApiKeys', body: 'sgPoolBody-opensubtitles', out: 'sgPoolRes-opensubtitles' },
+            fanart: { flag: 'FanartKeyPoolEnabled', key: 'FanartApiKey', extras: 'FanartApiKeys', body: 'sgPoolBody-fanart', out: 'sgPoolRes-fanart' },
+            omdb: { flag: 'OmdbKeyPoolEnabled', key: 'OmdbApiKey', extras: 'OmdbApiKeys', body: 'sgPoolBody-omdb', out: 'sgPoolRes-omdb' }
+        };
+
+        function poolCfg(src) {
+            var c = POOL_SOURCES[src];
+            if (!c) { return null; }
+            var flag = $id(c.flag);
+            return flag && flag.checked ? c : null;
+        }
+
+        // 勾上「启用账号池轮询」才展开备用 key 区域
+        function syncPools() {
+            Object.keys(POOL_SOURCES).forEach(function (src) {
+                var c = POOL_SOURCES[src];
+                var body = $id(c.body);
+                if (body) { body.hidden = !poolCfg(src); }
+            });
+        }
+
+        function poolEscape(text) {
+            return String(text == null ? '' : text)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+
+        function poolRes(src, html) {
+            var c = POOL_SOURCES[src];
+            var out = c ? $id(c.out) : null;
+            if (out) { out.innerHTML = html; }
+        }
+
+        // 逐把测：把页面上「没保存」的主 key + 备用 key 一起传，后端一把一把打最轻的请求
+        function testPool(src) {
+            var c = poolCfg(src);
+            if (!c) { poolRes(src, '先勾上「启用账号池轮询」再测。'); return; }
+            var keyInput = $id(c.key);
+            var extrasInput = $id(c.extras);
+            var btn = document.querySelector('[data-pooltest="' + src + '"]');
+            if (btn) { btn.disabled = true; }
+            poolRes(src, '测试中…（会按设置走局域网出站代理，每把 key 打一次）');
+
+            serverPost('StrmGuard/KeyPool/Test', {
+                Source: src,
+                Primary: keyInput ? keyInput.value : '',
+                Extras: extrasInput ? extrasInput.value : '',
+                Enabled: true
+            }).then(function (r) {
+                var d = typeof r === 'string' ? JSON.parse(r) : r;
+                if (!d || !d.results) {
+                    poolRes(src, poolEscape((d && d.message) || '没有返回信息'));
+                    if (btn) { btn.disabled = false; }
+                    return;
+                }
+
+                var lines = ['<b>' + poolEscape(d.message) + '</b>'];
+                d.results.forEach(function (k) {
+                    var cls = k.ok ? 'k-ok' : 'k-bad';
+                    lines.push('<span class="' + cls + '">' + (k.ok ? '✓' : '✗') + ' #' + (k.index + 1) +
+                        (k.primary ? '（主）' : '') + ' ' + poolEscape(k.masked) + '</span> ' +
+                        poolEscape(k.message) + (k.status ? ' [HTTP ' + k.status + ']' : ''));
+                });
+                poolRes(src, lines.join('<br />'));
+                if (btn) { btn.disabled = false; }
+            }, function () {
+                poolRes(src, '测试失败：请求没发出去（查看 Emby 日志）');
+                if (btn) { btn.disabled = false; }
+            });
+        }
+
+        // 看状态：读服务端内存里的轮询指针 + 每把 key 的用量/冷却
+        function showPoolStatus(src) {
+            ApiClient.getJSON(ApiClient.getUrl('StrmGuard/KeyPool')).then(function (d) {
+                var list = (d && d.sources) || [];
+                var hit = null;
+                list.forEach(function (s) { if (s.source === src) { hit = s; } });
+                if (!hit) { poolRes(src, '没读到这个源的状态'); return; }
+                if (!hit.keys || hit.keys.length === 0) {
+                    poolRes(src, '还没有 key（主 key 和备用都空）。');
+                    return;
+                }
+
+                var lines = ['共 <b>' + hit.count + '</b> 把，当前可用 <b>' + hit.ready + '</b> 把｜启用账号池：' + (hit.enabled ? '是' : '否')];
+                hit.keys.forEach(function (k) {
+                    var cls = k.state === 'cooldown' ? 'k-cool' : (k.uses > 0 ? 'k-ok' : '');
+                    var extra = k.state === 'cooldown'
+                        ? '冷却中，剩 ' + k.cooldownRemainingSeconds + ' 秒'
+                        : (k.uses > 0 ? '正常' : '还没用过');
+                    lines.push('<span class="' + cls + '">#' + (k.index + 1) + (k.primary ? '（主）' : '') +
+                        ' ' + poolEscape(k.masked) + '</span> 用过 ' + k.uses + ' 次｜失败 ' + k.failures +
+                        ' 次｜' + extra + (k.lastError ? '｜' + poolEscape(k.lastError) : ''));
+                });
+                poolRes(src, lines.join('<br />'));
+            }, function () {
+                poolRes(src, '状态接口不可用');
+            });
+        }
+
+        function bindPools() {
+            Object.keys(POOL_SOURCES).forEach(function (src) {
+                var c = POOL_SOURCES[src];
+                var flag = $id(c.flag);
+                if (flag) { flag.onchange = syncPools; }
+                var testBtn = document.querySelector('[data-pooltest="' + src + '"]');
+                if (testBtn) { testBtn.onclick = function () { testPool(src); }; }
+                var statusBtn = document.querySelector('[data-poolstatus="' + src + '"]');
+                if (statusBtn) { statusBtn.onclick = function () { showPoolStatus(src); }; }
+            });
+            syncPools();
         }
 
         // ─────────────── 抓取器排序（拖动） ───────────────
@@ -1020,16 +1280,20 @@ define([], function () {
         if (proxyBtn) { proxyBtn.onclick = function () { testProxy(false); }; }
         var proxyDirectBtn = $id('sgProxyTestDirect');
         if (proxyDirectBtn) { proxyDirectBtn.onclick = function () { testProxy(true); }; }
+        var proxyApplyBtn = $id('sgProxyApplyProviders');
+        if (proxyApplyBtn) { proxyApplyBtn.onclick = function () { applyProviderProxy(false); }; }
 
         // data-run / data-reset 由上面的 document 委托统一处理，这里不再逐个挂 onclick
 
         renderSubPicker();
+        bindPools();
         load();
         loadVersion(false);
         setTimeout(refreshStatus, 800);
         setTimeout(loadHealth, 1200);
         setTimeout(loadLibraries, 1400);
         setTimeout(loadFetchers, 1800);
+        setTimeout(loadProviderProxyState, 2000);
         return true;
     }
 

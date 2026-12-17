@@ -45,6 +45,9 @@ namespace StrmGuard.Core
 
         public string LastError { get; set; }
 
+        /// <summary>这条记录最终用了哪种语言（ScrapeLanguages 顺序里第一个有简介的那个）。</summary>
+        public string Language { get; set; }
+
         public static long Now
         {
             get { return DateTime.UtcNow.Ticks; }
@@ -78,7 +81,6 @@ namespace StrmGuard.Core
             new Dictionary<string, StrmRecord>(StringComparer.OrdinalIgnoreCase);
 
         private readonly string _filePath;
-        private bool _dirty;
 
         public StrmStateStore(string filePath)
         {
@@ -123,7 +125,6 @@ namespace StrmGuard.Core
 
                 record = new StrmRecord { Path = path, Status = "unknown" };
                 _map[path] = record;
-                _dirty = true;
                 return record;
             }
         }
@@ -142,7 +143,6 @@ namespace StrmGuard.Core
             {
                 if (_map.Remove(path))
                 {
-                    _dirty = true;
                 }
             }
         }
@@ -158,11 +158,6 @@ namespace StrmGuard.Core
                 {
                     _map.Remove(path);
                     removed++;
-                }
-
-                if (removed > 0)
-                {
-                    _dirty = true;
                 }
             }
 
@@ -210,7 +205,11 @@ namespace StrmGuard.Core
         {
             lock (_sync)
             {
-                if (!_dirty || string.IsNullOrEmpty(_filePath))
+                // 0.1.19 修正：过去只有「新增/删除记录」才会把内核标脏，
+                // 于是命中已存在记录再改字段（LastScrapeUtcTicks / LastError）后调 Save() 会静默不落盘，
+                // 表现为刮削完的条目下轮还在待刮削列表里、一直重复消耗 TMDB 配额。
+                // 这里改成调用即落盘：Save() 只在真正要持久化时被调用，多写一次远好过丢状态。
+                if (string.IsNullOrEmpty(_filePath))
                 {
                     return;
                 }
@@ -238,7 +237,6 @@ namespace StrmGuard.Core
                     }
 
                     File.Move(temp, _filePath);
-                    _dirty = false;
                 }
                 catch (Exception)
                 {

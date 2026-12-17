@@ -82,6 +82,35 @@
     #StrmGuardPage .sg-row-inline { display: flex; gap: 10px; align-items: center; }
     #StrmGuardPage .sg-row-inline input[type=number] { max-width: 120px; }
 
+    /* ── 剧集范围 / 语言有序多选（0.1.23）── */
+    #StrmGuardPage .sg-checks { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+    #StrmGuardPage .sg-checks label {
+        display: inline-flex; align-items: center; gap: 7px; cursor: pointer; font-size: .92em;
+        padding: 5px 10px; border-radius: 6px; background: rgba(128,128,128,.10);
+        border: 1px solid rgba(128,128,128,.22);
+    }
+    #StrmGuardPage .sg-checks label.on { border-color: #52b54b; background: rgba(82,181,75,.14); }
+    #StrmGuardPage .sg-checks input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: #52b54b; }
+    #StrmGuardPage .sg-order { font-size: .82em; margin-top: 8px; opacity: .75; }
+    #StrmGuardPage .sg-order b { color: #52b54b; opacity: 1; }
+
+    /* ── API Key 账号池（0.1.19）── */
+    #StrmGuardPage .sg-field textarea.sg-textarea {
+        width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 6px;
+        background: rgba(128,128,128,.12); color: inherit; border: 1px solid rgba(128,128,128,.42);
+        font-size: .9em; line-height: 1.55; resize: vertical; min-height: 84px;
+        font-family: ui-monospace, Consolas, "Courier New", monospace;
+    }
+    #StrmGuardPage .sg-field textarea.sg-textarea:focus { outline: none; border-color: #52b54b; }
+    #StrmGuardPage .sg-pool-body { margin-top: 14px; padding-top: 12px; border-top: 1px dashed rgba(128,128,128,.32); }
+    #StrmGuardPage .sg-pool-res {
+        font-size: .82em; line-height: 1.75; margin-top: 10px; white-space: pre-wrap; opacity: .9;
+    }
+    #StrmGuardPage .sg-pool-res .k-ok { color: #5fbf7f; }
+    #StrmGuardPage .sg-pool-res .k-bad { color: #e06b6b; }
+    #StrmGuardPage .sg-pool-res .k-cool { color: #e0a37b; }
+    #StrmGuardPage details.sg-fold.sg-pool { background: rgba(82,181,75,.06); border-color: rgba(82,181,75,.34); }
+
     /* ── 宽屏两列：同一分区里的字段并排，避免一条超长竖列 ── */
     @media (min-width: 900px) {
         #StrmGuardPage .sg-sec {
@@ -381,7 +410,7 @@
         </div>
 
         <div class="sg-sec">
-            <h3>代理服务器（只给刮削、字幕、补图、版本检查用）</h3>
+            <h3>代理服务器（作用范围与神医助手一致）</h3>
             <div class="sg-card">
                 <div class="sg-card-row">
                     <label class="sg-switch"><input type="checkbox" id="OutboundProxyEnabled" /><span>启用代理服务器</span></label>
@@ -395,11 +424,22 @@
                     点「测试」会用输入框里的地址（未保存也生效）请求一次 <code>api.themoviedb.org/3/configuration</code>，
                     直接告诉你能不能通、走没走代理、耗时多少。「直连对照」用来确认代理是不是真的必要。
                 </div>
+                <div class="sg-card-row">
+                    <button type="button" class="sg-btn secondary" id="sgProxyApplyProviders">应用到内置抓取器</button>
+                    <span class="sg-status" id="sgProxyProviderState">读取中…</span>
+                </div>
+                <div class="sg-hint" id="sgProxyProviderResult">
+                    这一步才是「让 Emby 自己的刮削也能通」的关键：插件会给内置的 TheMovieDb / OpenSubtitles / OMDb 抓取器
+                    换上一个「公网走代理、内网直连」的 HTTP 客户端（神医助手同款做法，Emby 代码零改动）。
+                    保存配置时也会自动应用一次，不需要每次手点。
+                </div>
             </div>
             <div class="sg-hint">
-                只管插件自己访问 TMDB / OpenSubtitles / OMDb / Fanart / 豆瓣 / GitHub 的请求，
+                <b>作用范围</b>：Emby 服务器进程内所有对公网的 HTTP(S) 出站请求 —— 插件自己的刮削/字幕/补图/版本检查，
+                以及 Emby 内置抓取器（TheMovieDb 元数据与图片、OpenSubtitles、OMDb）。
+                内网地址（<code>192.168.</code> / <code>10.</code> / <code>172.16-31</code> / <code>127.</code> / <code>localhost</code> / 无点主机名）永远直连，
+                NAS、alist、Emby 自己的接口不会被绕远。
                 <b>与播放无关</b>：播放地址永远是 strm 里的原始直链，插件不改写、不接管、也不经过代理。
-                内网地址（<code>192.168.</code> / <code>10.</code> / <code>172.16-31</code> / <code>127.</code> / <code>localhost</code>）一律直连。
             </div>
 
             <details class="sg-fold">
@@ -408,19 +448,18 @@
                     <div class="sg-field">
                         <label class="sg-label" for="OutboundProxyMode">生效方式</label>
                         <select id="OutboundProxyMode">
-                            <option value="whitelist">只代理下面名单里的域名（推荐）</option>
-                            <option value="all">除内网外全部走代理</option>
+                            <option value="all">全局：除内网外全部走代理（与神医助手默认一致）</option>
+                            <option value="whitelist">白名单：只代理下面名单里的域名</option>
                         </select>
-                        <div class="sg-hint">参考值 whitelist。只让被墙的站点走代理，网盘与 Emby 内部接口保持直连，链路最短也最不容易出怪问题。</div>
+                        <div class="sg-hint">参考值 all。全局模式最省心：TMDB 的元数据域、图片域、字幕站不用一个个补；内网已经强制直连，不会误伤网盘直链。</div>
                     </div>
                     <div class="sg-field">
-                        <label class="sg-label" for="OutboundProxyHosts">走代理的域名</label>
+                        <label class="sg-label" for="OutboundProxyHosts">走代理的域名（仅白名单模式生效）</label>
                         <input type="text" id="OutboundProxyHosts" placeholder="api.themoviedb.org,image.tmdb.org,api.opensubtitles.com" />
                         <div class="sg-hint">逗号分隔，按后缀匹配（填 <code>douban.com</code> 会覆盖 <code>movie.douban.com</code>）。留空 = 不代理任何域名。</div>
                     </div>
                     <div class="sg-hint" style="color:#e0a37b">
                         旧版「局域网播放代理 / 302 跳转」已移除：<code>/StrmGuard/Proxy</code> 现在只返回空响应 / 401，播放链路完全不经过插件。
-                        版本检查不受这份名单影响（开了代理就走）。
                     </div>
                 </div>
             </details>
@@ -569,19 +608,36 @@
         </div>
 
         <div class="sg-sec">
+            <h3>重试与立即执行</h3>
+            <div class="sg-toolbar">
+                <button type="button" class="sg-btn secondary" data-reset="failed">只重试失败条目</button>
+                <button type="button" class="sg-btn secondary" data-run="scrape">立即刮削一轮</button>
+            </div>
+            <div class="sg-hint">
+                <b>只重试失败条目</b>：只把「上次失败」的记录重新排队，跳过本地已有 NFO 的，不会像「重置全部标记」那样把整库 9000 多条重刮一遍。
+                点完再点「立即刮削一轮」，跑一轮的条数受下面「每轮最多刮多少条」限制。
+            </div>
+        </div>
+
+        <div class="sg-sec">
             <h3>刮削节奏</h3>
             <div class="sg-field">
-                <label class="sg-label" for="ScrapePerMinute">每分钟刮削条目数</label>
+                <label class="sg-label" for="ScrapePerMinute">每分钟处理几个条目（节奏闸门）</label>
                 <input type="number" class="sg-num" id="ScrapePerMinute" min="1" />
-                <div class="sg-hint">参考值 20。TMDB 限流宽松，主要受网盘图片下载拖累。</div>
+                <div class="sg-hint">
+                    <b>管的是：插件自己的刮削任务每分钟最多起几条</b>——电影和剧集共用这一个闸门。<br />
+                    <b>不管</b> TMDB 配额（限流很宽松，正常刮根本碰不到），也<b>不管</b> Emby 自己入库。<br />
+                    真正卡住的是<b>网盘</b>：每条要往网盘目录落 poster/fanart，太密容易触发网盘风控和 429。<br />
+                    <b>网盘库推荐 15</b>（默认）；本地盘库可以 30~40。这一项改大只影响「快慢」，不改变刮多少条。
+                </div>
             </div>
-            <div class="sg-field">
-                <label class="sg-label" for="ScrapeMaxPerRun">每轮最多刮多少条</label>
+            <label class="sg-label" for="ScrapeMaxPerRun">每轮最多刮多少条（电影 / 散条目）</label>
                 <input type="number" class="sg-num" id="ScrapeMaxPerRun" min="0" />
                 <div class="sg-hint">
-                    参考值 200（约 10 分钟一轮）。首次全库回填想快就临时调到 800（约 40 分钟）；
-                    0 或留空按 200 处理。任务总时长另受 2 小时硬超时保护，两边取小。
-                    <br />换算：条数 ÷ 每分钟条数 = 单轮分钟数；与「探测」的每轮上限互不影响。
+                    <b>管的是：一轮任务里最多处理多少条电影</b>，不涉及剧集（剧集有单独一项，见下）。<br />
+                    <b>推荐 200</b>：按每分钟 15 条算约 13 分钟一轮，跑完自动等下一轮。0 或留空按 200。<br />
+                    曾经把它临时调到 800 是为了首次全库回填（约 55 分钟一轮），回填完就该调回来，否则单轮太长、中途出错要重跑很久。
+                    另有 2 小时硬超时保护，两者取小。
                 </div>
             </div>
             <div class="sg-field sg-wide">
@@ -594,11 +650,81 @@
         </div>
 
         <div class="sg-sec">
+            <h3>剧集刮削（Series）</h3>
+            <div class="sg-field">
+                <label class="sg-label" for="ScrapeSeriesPerRun">每轮最多刮多少部剧集</label>
+                <input type="number" class="sg-num" id="ScrapeSeriesPerRun" min="0" />
+                <div class="sg-hint">
+                    <b>管的是：一轮任务里最多处理多少部剧（不是多少集）</b>。一部剧要写 tvshow.nfo 再拉 2~3 张图，比一条电影重得多，
+                    所以上限比电影低。<br />
+                    <b>网盘推荐 60</b>（默认），范围 40~60；按每分钟 15 条算约 12~15 分钟一轮。0 或留空按 60。<br />
+                    和上面「每分钟处理几个条目」是<b>两个独立的旋钮</b>：一个是速度上限，一个是每轮总量上限，互不替换。
+                </div>
+            </div>
+            <div class="sg-field sg-wide">
+                <label class="sg-label">剧集刮削范围（勾什么就刮什么；一个都不勾＝不刮剧集）</label>
+                <div class="sg-checks" id="sgScopePick">
+                    <label><input type="checkbox" class="sg-sscope" value="noImage" /><span>无图</span></label>
+                    <label><input type="checkbox" class="sg-sscope" value="noThumb" /><span>无缩略图</span></label>
+                    <label><input type="checkbox" class="sg-sscope" value="noOverview" /><span>无简介</span></label>
+                    <label><input type="checkbox" class="sg-sscope" value="noZhOverview" /><span>无中文简介</span></label>
+                    <label><input type="checkbox" class="sg-sscope" value="defaultEpisodeTitle" /><span>默认集标题</span></label>
+                </div>
+                <input type="hidden" id="ScrapeSeriesScopes" />
+                <div class="sg-hint">
+                    这里是<b>唯一</b>的准入条件，不再有隐藏的「默认只刮没海报」。勾几项就是几项，多项之间是「或」：<br />
+                    <b>无图</b>＝一张图都没有；<b>无缩略图</b>＝只有海报没有缩略图；<b>无简介</b>＝剧情为空；
+                    <b>无中文简介</b>＝有简介但没有中文（这两个用来修「英文简介霸占」的老库）；
+                    <b>默认集标题</b>＝集名还是 Episode 1 / 第1集 这种，说明没刮过剧集信息。
+                    <br />提醒：勾得越多，一轮要处理的越多，配合上面的「每轮上限」用；一部都不勾时任务日志会明确写「本轮不刮剧集」。
+                </div>
+            </div>
+            <div class="sg-field sg-wide">
+                <label class="sg-label">元数据刮削语言（按勾选顺序排优先级）</label>
+                <div class="sg-checks" id="sgLangPick">
+                    <label><input type="checkbox" class="sg-lang" value="zh-CN" /><span>简体中文 zh-CN</span></label>
+                    <label><input type="checkbox" class="sg-lang" value="zh-TW" /><span>繁体中文（台湾）zh-TW</span></label>
+                    <label><input type="checkbox" class="sg-lang" value="zh-HK" /><span>繁体中文（香港）zh-HK</span></label>
+                    <label><input type="checkbox" class="sg-lang" value="en-US" /><span>English en-US</span></label>
+                    <label><input type="checkbox" class="sg-lang" value="ja-JP" /><span>日本語 ja-JP</span></label>
+                </div>
+                <input type="hidden" id="ScrapeLanguages" />
+                <div class="sg-order" id="sgLangOrder">已选顺序：<b>zh-CN › zh-TW › en-US</b>（第一项为主语言，其余按顺序兜底）</div>
+                <div class="sg-hint">
+                    先勾的是主语言，后面依次是兜底：主语言没简介就用第二项，还空就用第三项，最终落哪个语言会记在条目状态里。
+                    默认 zh-CN › zh-TW › en-US。用中文库就别把 en-US 放第一位，否则简介、标题会整库变英文。
+                </div>
+            </div>
+        </div>
+
+        <div class="sg-sec">
             <h3>TMDB 与图片</h3>
             <div class="sg-field sg-wide">
                 <label class="sg-label" for="TmdbApiKey">TMDB API Key</label>
                 <input type="password" id="TmdbApiKey" placeholder="v3 api key" />
                 <div class="sg-hint">TMDB 控制台里的 v3 api key（32 位）。填了才能刮简介和海报。</div>
+            </div>
+            <div class="sg-field sg-wide">
+                <details class="sg-fold sg-pool">
+                    <summary>账号池轮询（备用 Key · 扩展配额）<span class="sg-fold-caret">▾</span></summary>
+                    <div class="sg-fold-body">
+                        <label class="sg-switch"><input type="checkbox" id="TmdbKeyPoolEnabled" /><span>启用账号池轮询</span></label>
+                        <div class="sg-hint">
+                            不启用就只用上面的主 key，行为与以前完全一样。启用后按「主 key → 备用 1 → 备用 2 …」轮流发请求，
+                            每把 key 的配额分开算，等于把配额叠起来；某把返回 401 / 403 / 429 会自动冷却并换下一把
+                            （401 冷却 6 小时、403 30 分钟、429 2 分钟）。
+                        </div>
+                        <div class="sg-pool-body" id="sgPoolBody-tmdb" hidden>
+                            <label class="sg-label" for="TmdbApiKeys">备用 Key（一行一个，主 key 仍填上面）</label>
+                            <textarea class="sg-textarea" id="TmdbApiKeys" rows="4" spellcheck="false" placeholder="第二把 v3 key&#10;第三把 v3 key"></textarea>
+                            <div class="sg-toolbar" style="margin-top:10px">
+                                <button type="button" class="sg-btn sg-btn-ghost" data-pooltest="tmdb">测试全部 Key</button>
+                                <button type="button" class="sg-btn secondary" data-poolstatus="tmdb">看轮询状态</button>
+                            </div>
+                            <div class="sg-pool-res" id="sgPoolRes-tmdb">还没测。点「测试全部 Key」会逐把打一次 <code>/configuration</code>，直接给可用/不可用。</div>
+                        </div>
+                    </div>
+                </details>
             </div>
             <div class="sg-field sg-wide">
                 <label class="sg-label" for="TmdbApiBase">TMDB API 地址</label>
@@ -696,6 +822,28 @@
                 <label class="sg-label" for="OmdbApiKey">OMDb API Key</label>
                 <input type="password" id="OmdbApiKey" placeholder="http://www.omdbapi.com/apikey.aspx" />
             </div>
+            <div class="sg-field sg-wide">
+                <details class="sg-fold sg-pool">
+                    <summary>账号池轮询（备用 Key · 扩展配额）<span class="sg-fold-caret">▾</span></summary>
+                    <div class="sg-fold-body">
+                        <label class="sg-switch"><input type="checkbox" id="OmdbKeyPoolEnabled" /><span>启用账号池轮询</span></label>
+                        <div class="sg-hint">
+                            OMDb 免费 key 每天 1000 次，多一把就多 1000 次。注意 OMDb 的坑：key 无效时 HTTP 仍是 200，
+                            错误塞在 body 里（<code>Invalid API key!</code> / <code>Request limit reached!</code>），
+                            插件已经能识别这类并当 401 处理、自动换下一把。
+                        </div>
+                        <div class="sg-pool-body" id="sgPoolBody-omdb" hidden>
+                            <label class="sg-label" for="OmdbApiKeys">备用 Key（一行一个）</label>
+                            <textarea class="sg-textarea" id="OmdbApiKeys" rows="3" spellcheck="false" placeholder="第二把 key"></textarea>
+                            <div class="sg-toolbar" style="margin-top:10px">
+                                <button type="button" class="sg-btn sg-btn-ghost" data-pooltest="omdb">测试全部 Key</button>
+                                <button type="button" class="sg-btn secondary" data-poolstatus="omdb">看轮询状态</button>
+                            </div>
+                            <div class="sg-pool-res" id="sgPoolRes-omdb">还没测。</div>
+                        </div>
+                    </div>
+                </details>
+            </div>
             <div class="sg-field">
                 <label class="sg-switch"><input type="checkbox" id="EnableFanart" /><span>Fanart.tv 图片</span></label>
                 <div class="sg-hint">补 clearlogo（透明台标/片名 logo）和高清背景图，封面墙明显更好看。</div>
@@ -703,6 +851,27 @@
             <div class="sg-field sg-wide">
                 <label class="sg-label" for="FanartApiKey">Fanart.tv API Key</label>
                 <input type="password" id="FanartApiKey" />
+            </div>
+            <div class="sg-field sg-wide">
+                <details class="sg-fold sg-pool">
+                    <summary>账号池轮询（备用 Key · 扩展配额）<span class="sg-fold-caret">▾</span></summary>
+                    <div class="sg-fold-body">
+                        <label class="sg-switch"><input type="checkbox" id="FanartKeyPoolEnabled" /><span>启用账号池轮询</span></label>
+                        <div class="sg-hint">
+                            Fanart.tv 的 key 按个人申请、额度不算紧；配多把主要是防单 key 被限流或失效时整轮任务停摆。
+                            401 / 403 会冷却该 key 并换下一把。
+                        </div>
+                        <div class="sg-pool-body" id="sgPoolBody-fanart" hidden>
+                            <label class="sg-label" for="FanartApiKeys">备用 Key（一行一个）</label>
+                            <textarea class="sg-textarea" id="FanartApiKeys" rows="3" spellcheck="false" placeholder="第二把 key"></textarea>
+                            <div class="sg-toolbar" style="margin-top:10px">
+                                <button type="button" class="sg-btn sg-btn-ghost" data-pooltest="fanart">测试全部 Key</button>
+                                <button type="button" class="sg-btn secondary" data-poolstatus="fanart">看轮询状态</button>
+                            </div>
+                            <div class="sg-pool-res" id="sgPoolRes-fanart">还没测。</div>
+                        </div>
+                    </div>
+                </details>
             </div>
             <div class="sg-field">
                 <label class="sg-switch"><input type="checkbox" id="PreferFanartBackdrop" /><span>背景图优先用 Fanart</span></label>
@@ -716,6 +885,18 @@
 
         <div class="sg-sec">
             <h3>字幕（OpenSubtitles）</h3>
+            <div class="sg-hint">
+                <b>推荐做法：用 Emby 官方的 OpenSubtitles 插件。</b>
+                后台「设置 → 插件 → 目录」搜 <b>OpenSubtitles</b> → 安装 → 打开插件设置，填 OpenSubtitles 的账号密码登录，完事。
+                之后 Emby 自己就会按库里的字幕语言去搜、去下，不用在这一页填任何 key。
+                本插件的「代理服务器」已经把内置的 OpenSubtitles 抓取器一起覆盖（跟 TheMovieDb 一样），
+                所以装完是能连通的，不需要额外配代理。
+                <br />
+                下面这块是<b>可选</b>的：只有当你不想用官方插件、想让「插件任务」自己去下字幕时才需要填。
+            </div>
+            <details class="sg-fold">
+                <summary>可选：插件自带字幕下载（不用官方插件时再看这里）<span class="sg-fold-caret">▾</span></summary>
+                <div class="sg-fold-body">
             <div class="sg-field sg-wide">
                 <label class="sg-label" for="OpenSubtitlesApiKey">Api-Key</label>
                 <input type="password" id="OpenSubtitlesApiKey" placeholder="32 位十六进制" />
@@ -725,6 +906,28 @@
                     名称随便填（如 emby-strmguard）、用途填 personal → 创建后页面给出的那串 key 复制进来。
                     这项必须由你在网页上点一次创建，插件不会代你注册或登录，避免账号被风控。
                 </div>
+            </div>
+            <div class="sg-field sg-wide">
+                <details class="sg-fold sg-pool">
+                    <summary>账号池轮询（备用 Key · 扩展配额）<span class="sg-fold-caret">▾</span></summary>
+                    <div class="sg-fold-body">
+                        <label class="sg-switch"><input type="checkbox" id="OpenSubtitlesKeyPoolEnabled" /><span>启用账号池轮询</span></label>
+                        <div class="sg-hint">
+                            字幕这个源最值得开：OpenSubtitles 的每日下载数是<b>按 key 计</b>的（免费匿名 key 只有个位数），
+                            挂 3 把 key 就等于 3 份下载数。登录用的用户名/密码是账号级的，与 key 无关，不用重复填。
+                            某把被判定超限（429 / 403）就冷却并换下一把。
+                        </div>
+                        <div class="sg-pool-body" id="sgPoolBody-opensubtitles" hidden>
+                            <label class="sg-label" for="OpenSubtitlesApiKeys">备用 Api-Key（一行一个）</label>
+                            <textarea class="sg-textarea" id="OpenSubtitlesApiKeys" rows="3" spellcheck="false" placeholder="第二把 Api-Key"></textarea>
+                            <div class="sg-toolbar" style="margin-top:10px">
+                                <button type="button" class="sg-btn sg-btn-ghost" data-pooltest="opensubtitles">测试全部 Key</button>
+                                <button type="button" class="sg-btn secondary" data-poolstatus="opensubtitles">看轮询状态</button>
+                            </div>
+                            <div class="sg-pool-res" id="sgPoolRes-opensubtitles">还没测。</div>
+                        </div>
+                    </div>
+                </details>
             </div>
             <div class="sg-field sg-wide">
                 <div class="sg-toolbar">
@@ -759,6 +962,8 @@
                 <input type="number" class="sg-num" id="SubtitlePerMinute" min="1" />
                 <div class="sg-hint">参考值 10。OpenSubtitles 免费账号有下载数限制。</div>
             </div>
+                </div>
+            </details>
         </div>
 
         <div class="sg-sec">
@@ -955,7 +1160,8 @@
                 <button type="button" class="sg-btn secondary" data-reset="breakers">重置熔断器</button>
                 <button type="button" class="sg-btn secondary" data-reset="all">重置全部标记</button>
             </div>
-            <div class="sg-hint">这些都是手动触发一次，跑完会在 Emby 的「计划任务」里留记录；日常交给定时任务即可。</div>
+            <div class="sg-hint">这些都是手动触发一次，跑完会在 Emby 的「计划任务」里留记录；日常交给定时任务即可。
+                「只重试失败条目」在「刮削源管理」页顶部。</div>
         </div>
 
         <button type="button" class="sg-btn sg-save" data-save>保存插件配置</button>

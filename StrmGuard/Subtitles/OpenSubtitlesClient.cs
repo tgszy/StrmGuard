@@ -39,7 +39,11 @@ namespace StrmGuard.Subtitles
 
         private static bool HasApiKey
         {
-            get { return !string.IsNullOrWhiteSpace(Plugin.Settings.OpenSubtitlesApiKey); }
+            get
+            {
+                var cfg = Plugin.Settings;
+                return ApiKeyPool.Effective(cfg.OpenSubtitlesKeyPoolEnabled, cfg.OpenSubtitlesApiKey, cfg.OpenSubtitlesApiKeys).Length > 0;
+            }
         }
 
         /// <summary>按语言顺序找第一条字幕，返回下载直链与文件名。</summary>
@@ -183,46 +187,92 @@ namespace StrmGuard.Subtitles
             }
         }
 
+        /// <summary>
+        /// 所有 OpenSubtitles 请求的唯一出口。Api-Key 按账号池轮询（未启用时只有主 key）。
+        /// 401/403/429 换下一把重试，最多 3 把。登录 token 属于账号、与 key 无关，这里不动。
+        /// </summary>
         private async Task<string> RequestAsync(string url, string method, string jsonBody, CancellationToken cancellationToken)
         {
             await EnsureTokenAsync(cancellationToken).ConfigureAwait(false);
 
-            var options = new HttpRequestOptions
+            var cfg = Plugin.Settings;
+            var keys = ApiKeyPool.Effective(cfg.OpenSubtitlesKeyPoolEnabled, cfg.OpenSubtitlesApiKey, cfg.OpenSubtitlesApiKeys);
+            if (keys.Length == 0)
             {
-                Url = url,
-                TimeoutMs = 20000,
-                UserAgent = UserAgent,
-                AcceptHeader = "application/json",
-                EnableHttpCompression = true
-            };
-
-            options.RequestHeaders["Api-Key"] = Plugin.Settings.OpenSubtitlesApiKey;
-            options.RequestHeaders["Accept"] = "application/json";
-
-            if (!string.IsNullOrWhiteSpace(_token))
-            {
-                options.RequestHeaders["Authorization"] = "Bearer " + _token;
+                return null;
             }
 
-            if (!string.IsNullOrWhiteSpace(jsonBody))
-            {
-                options.RequestContent = jsonBody.AsMemory();
-                options.RequestContentType = "application/json";
-                options.RequestHeaders["Content-Type"] = "application/json";
-            }
+            var attempts = cfg.OpenSubtitlesKeyPoolEnabled ? Math.Min(3, keys.Length) : 1;
+            string lastBody = null;
 
-            using (var response = await _governor.SendAsync(_http, options, method, cancellationToken).ConfigureAwait(false))
+            for (var i = 0; i < attempts; i++)
             {
-                if (response == null || response.Content == null)
+                var key = ApiKeyPool.Next(ApiKeyPool.OpenSubtitlesSource, cfg.OpenSubtitlesKeyPoolEnabled,
+                    cfg.OpenSubtitlesApiKey, cfg.OpenSubtitlesApiKeys);
+                if (string.IsNullOrWhiteSpace(key))
                 {
-                    return null;
+                    return lastBody;
                 }
 
-                using (var reader = new StreamReader(response.Content, Encoding.UTF8))
+                var options = new HttpRequestOptions
                 {
-                    return await reader.ReadToEndAsync().ConfigureAwait(false);
+                    Url = url,
+                    TimeoutMs = 20000,
+                    UserAgent = UserAgent,
+                    AcceptHeader = "application/json",
+                    EnableHttpCompression = true
+                };
+
+                options.RequestHeaders["Api-Key"] = key;
+                options.RequestHeaders["Accept"] = "application/json";
+
+                if (!string.IsNullOrWhiteSpace(_token))
+                {
+                    options.RequestHeaders["Authorization"] = "Bearer " + _token;
                 }
+
+                if (!string.IsNullOrWhiteSpace(jsonBody))
+                {
+                    options.RequestContent = jsonBody.AsMemory();
+                    options.RequestContentType = "application/json";
+                    options.RequestHeaders["Content-Type"] = "application/json";
+                }
+
+                var status = 0;
+
+                using (var response = await _governor.SendAsync(_http, options, method, cancellationToken).ConfigureAwait(false))
+                {
+                    if (response == null)
+                    {
+                        return lastBody;
+                    }
+
+                    status = (int)response.StatusCode;
+
+                    if (response.Content != null)
+                    {
+                        using (var reader = new StreamReader(response.Content, Encoding.UTF8))
+                        {
+                            lastBody = await reader.ReadToEndAsync().ConfigureAwait(false);
+                        }
+                    }
+                    else
+                    {
+                        lastBody = null;
+                    }
+                }
+
+                if (status == 401 || status == 403 || status == 429)
+                {
+                    ApiKeyPool.Report(ApiKeyPool.OpenSubtitlesSource, key, status, "OpenSub HTTP " + status);
+                    _logger.Warn("STRM Guard: OpenSubtitles key {0} 返回 {1}，换下一把", ApiKeyPool.Mask(key), status);
+                    continue;
+                }
+
+                return lastBody;
             }
+
+            return lastBody;
         }
 
         private async Task<byte[]> GetBytesAsync(string url, CancellationToken cancellationToken)

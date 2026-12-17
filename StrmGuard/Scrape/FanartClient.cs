@@ -33,69 +33,106 @@ namespace StrmGuard.Scrape
             _governor = StrmGuardRuntime.Current.Governor;
         }
 
+        /// <summary>
+        /// 按 tmdb id 取图。开了账号池就轮询 FanartApiKey + FanartApiKeys，
+        /// 401/403/429 换下一把（最多 3 把）；没开时只用主 key，与旧版一致。
+        /// </summary>
         public async Task<FanartResult> GetAsync(int tmdbId, CancellationToken cancellationToken)
         {
-            var key = Plugin.Settings.FanartApiKey;
-            if (string.IsNullOrWhiteSpace(key) || tmdbId <= 0)
+            var cfg = Plugin.Settings;
+            if (tmdbId <= 0)
             {
                 return null;
             }
 
-            var url = BaseUrl + tmdbId + "?api_key=" + Uri.EscapeDataString(key);
-
-            var options = new HttpRequestOptions
+            var keys = ApiKeyPool.Effective(cfg.FanartKeyPoolEnabled, cfg.FanartApiKey, cfg.FanartApiKeys);
+            if (keys.Length == 0)
             {
-                Url = url,
-                TimeoutMs = 15000,
-                AcceptHeader = "application/json",
-                UserAgent = "StrmGuard/0.3 (Emby plugin)",
-                EnableHttpCompression = true
-            };
+                return null;
+            }
 
-            try
+            var attempts = cfg.FanartKeyPoolEnabled ? Math.Min(3, keys.Length) : 1;
+
+            for (var i = 0; i < attempts; i++)
             {
-                using (var response = await _governor.SendAsync(_http, options, "GET", cancellationToken).ConfigureAwait(false))
+                var key = ApiKeyPool.Next(ApiKeyPool.FanartSource, cfg.FanartKeyPoolEnabled, cfg.FanartApiKey, cfg.FanartApiKeys);
+                if (string.IsNullOrWhiteSpace(key))
                 {
-                    if (response == null || response.Content == null)
-                    {
-                        return null;
-                    }
-
-                    string body;
-                    using (var reader = new StreamReader(response.Content, Encoding.UTF8))
-                    {
-                        body = await reader.ReadToEndAsync().ConfigureAwait(false);
-                    }
-
-                    if (string.IsNullOrWhiteSpace(body))
-                    {
-                        return null;
-                    }
-
-                    var payload = _json.DeserializeFromString<FanartPayload>(body);
-                    if (payload == null)
-                    {
-                        return null;
-                    }
-
-                    return new FanartResult
-                    {
-                        LogoUrl = First(payload.hdmovielogo) ?? First(payload.movielogo),
-                        ClearArtUrl = First(payload.hdmovieclearart) ?? First(payload.movieart),
-                        BackgroundUrl = First(payload.moviebackground) ?? First(payload.movethumb),
-                        PosterUrl = First(payload.movieposter)
-                    };
+                    return null;
                 }
+
+                var url = BaseUrl + tmdbId + "?api_key=" + Uri.EscapeDataString(key);
+
+                string body;
+                var status = 0;
+
+                try
+                {
+                    var options = new HttpRequestOptions
+                    {
+                        Url = url,
+                        TimeoutMs = 15000,
+                        AcceptHeader = "application/json",
+                        UserAgent = "StrmGuard/0.3 (Emby plugin)",
+                        EnableHttpCompression = true
+                    };
+
+                    using (var response = await _governor.SendAsync(_http, options, "GET", cancellationToken).ConfigureAwait(false))
+                    {
+                        if (response == null || response.Content == null)
+                        {
+                            return null;
+                        }
+
+                        status = (int)response.StatusCode;
+                        using (var reader = new StreamReader(response.Content, Encoding.UTF8))
+                        {
+                            body = await reader.ReadToEndAsync().ConfigureAwait(false);
+                        }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    return null;
+                }
+                catch (RiskControlException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _logger.Debug("STRM Guard: Fanart.tv 请求失败 - {0}", ex.Message);
+                    return null;
+                }
+
+                if (status == 401 || status == 403 || status == 429)
+                {
+                    ApiKeyPool.Report(ApiKeyPool.FanartSource, key, status, "Fanart HTTP " + status);
+                    _logger.Warn("STRM Guard: Fanart key {0} 返回 {1}，换下一把", ApiKeyPool.Mask(key), status);
+                    continue;
+                }
+
+                if (status != 200 || string.IsNullOrWhiteSpace(body))
+                {
+                    return null;
+                }
+
+                var payload = _json.DeserializeFromString<FanartPayload>(body);
+                if (payload == null)
+                {
+                    return null;
+                }
+
+                return new FanartResult
+                {
+                    LogoUrl = First(payload.hdmovielogo) ?? First(payload.movielogo),
+                    ClearArtUrl = First(payload.hdmovieclearart) ?? First(payload.movieart),
+                    BackgroundUrl = First(payload.moviebackground) ?? First(payload.movethumb),
+                    PosterUrl = First(payload.movieposter)
+                };
             }
-            catch (OperationCanceledException)
-            {
-                return null;
-            }
-            catch (Exception ex)
-            {
-                _logger.Debug("STRM Guard: Fanart.tv 请求失败 - {0}", ex.Message);
-                return null;
-            }
+
+            return null;
         }
 
         private static string First(List<FanartImage> images)
