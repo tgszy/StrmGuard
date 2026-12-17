@@ -1,308 +1,605 @@
-<!-- Emby 4.10 的 approuter 会把插件页 HTML 原样注入视图，再由 viewmanager 取 [data-role=page]
-     元素读 data-require / data-controller。所以这里必须是一段「页面片段」，不能带
-     <!DOCTYPE>/<html>/<head>/<body> 外壳——带外壳时 view 取到 null，前端直接抛
-     "null is not an object (evaluating 'view.getAttribute')"，页面全白。 -->
-<div id="StrmGuardPage" data-role="page" class="page type-interior pluginConfigurationPage" data-title="STRM Guard" data-controller="__plugin/strmguardpagejs" data-require="emby-input,emby-button,emby-checkbox,emby-select">
+<!-- Emby 4.9 / 4.10 插件配置页（页面片段，不能带 <!DOCTYPE>/<html>/<head>/<body> 外壳）
+     前端流程：approuter 原样注入 → viewmanager.normalizeNewView 取 [data-role=page] →
+     读 data-require / data-controller → require("__plugin/strmguardpagejs")。
+     观感对齐「神医助手」：横向功能分区 Tab + 每项标签/说明 + 绿色主色 + 底部整宽保存按钮。
+     颜色尽量用 inherit 与半透明边框，深色/浅色主题都不走样。 -->
+<div id="StrmGuardPage" data-role="page" class="page type-interior pluginConfigurationPage"
+     data-title="STRM Guard"
+     data-controller="__plugin/strmguardpagejs"
+     data-require="emby-input,emby-button,emby-checkbox,emby-select">
 <div data-role="content">
 <style>
-        .sg-wrap { max-width: 980px; }
-        .sg-section { border: 1px solid #292929; border-radius: 4px; padding: 12px 16px; margin-bottom: 16px; background: #101010; }
-        .sg-section h2 { font-size: 1.1em; margin: 0 0 10px 0; color: #52b54b; }
-        .sg-row { display: flex; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
-        .sg-row label { flex: 0 0 260px; font-size: 0.95em; }
-        .sg-row input[type=text], .sg-row input[type=number], .sg-row input[type=password], .sg-row select {
-            flex: 1 1 320px; min-width: 220px; padding: 4px 6px; background: #1b1b1b; color: #eee; border: 1px solid #333; border-radius: 3px;
-        }
-        .sg-row .sg-hint { flex: 1 1 100%; color: #888; font-size: 0.82em; margin: 2px 0 0 260px; }
-        .sg-actions { margin: 18px 0; }
-        .sg-btn { background: #52b54b; color: #fff; border: 0; border-radius: 3px; padding: 8px 18px; cursor: pointer; margin-right: 8px; }
-        .sg-btn.secondary { background: #333; }
-        .sg-table { width: 100%; border-collapse: collapse; font-size: 0.85em; }
-        .sg-table th, .sg-table td { border-bottom: 1px solid #262626; padding: 4px 6px; text-align: left; }
-        .sg-pill { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 0.8em; }
-        .sg-pill.ok { background: #1f3d1f; color: #7ed37e; }
-        .sg-pill.dead { background: #3d1f1f; color: #e07b7b; }
-        .sg-pill.unknown { background: #333; color: #bbb; }
-        .sg-status { margin-top: 8px; color: #8ab4f8; font-size: 0.9em; min-height: 1.2em; }
-    </style>
+    #StrmGuardPage .sg-wrap { max-width: 900px; padding-bottom: 40px; }
+
+    /* ── 横向功能分区 Tab ── */
+    #StrmGuardPage .sg-tabs {
+        display: flex; gap: 2px; overflow-x: auto; -webkit-overflow-scrolling: touch;
+        border-bottom: 1px solid rgba(128,128,128,.28); margin: 0 0 14px 0; scrollbar-width: none;
+    }
+    #StrmGuardPage .sg-tabs::-webkit-scrollbar { display: none; }
+    #StrmGuardPage .sg-tab {
+        flex: 0 0 auto; background: transparent; border: 0; border-bottom: 3px solid transparent;
+        color: inherit; opacity: .6; padding: 10px 14px; font-size: .95em; cursor: pointer;
+        white-space: nowrap; font-family: inherit;
+    }
+    #StrmGuardPage .sg-tab:hover { opacity: .85; }
+    #StrmGuardPage .sg-tab.active { opacity: 1; border-bottom-color: #52b54b; font-weight: 600; }
+
+    #StrmGuardPage .sg-panel { display: none; }
+    #StrmGuardPage .sg-panel.active { display: block; }
+
+    /* ── 分区与字段 ── */
+    #StrmGuardPage .sg-sec { margin: 0 0 24px 0; }
+    #StrmGuardPage .sg-sec > h3 {
+        font-size: 1em; font-weight: 600; margin: 0 0 14px 0; padding: 0 0 8px 0;
+        border-bottom: 1px solid rgba(128,128,128,.22);
+    }
+    #StrmGuardPage .sg-field { margin: 0 0 18px 0; }
+    #StrmGuardPage .sg-field > label.sg-label { display: block; font-weight: 500; margin-bottom: 7px; }
+    #StrmGuardPage .sg-field input[type=text],
+    #StrmGuardPage .sg-field input[type=password],
+    #StrmGuardPage .sg-field input[type=number],
+    #StrmGuardPage .sg-field select {
+        width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 6px;
+        background: rgba(128,128,128,.12); color: inherit;
+        border: 1px solid rgba(128,128,128,.42); font-size: 1em; font-family: inherit;
+    }
+    #StrmGuardPage .sg-field input:focus, #StrmGuardPage .sg-field select:focus {
+        outline: none; border-color: #52b54b;
+    }
+    #StrmGuardPage .sg-field input[type=number].sg-num { max-width: 200px; }
+    #StrmGuardPage .sg-switch {
+        display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 500; margin: 0;
+    }
+    #StrmGuardPage .sg-switch input[type=checkbox] {
+        width: 20px; height: 20px; margin: 0; accent-color: #52b54b; flex: 0 0 auto;
+    }
+    #StrmGuardPage .sg-hint {
+        color: inherit; opacity: .62; font-size: .82em; line-height: 1.5; margin-top: 7px;
+    }
+    #StrmGuardPage .sg-hint code {
+        background: rgba(128,128,128,.18); border-radius: 3px; padding: 0 4px; font-size: .95em;
+    }
+    #StrmGuardPage .sg-row-inline { display: flex; gap: 10px; align-items: center; }
+    #StrmGuardPage .sg-row-inline input[type=number] { max-width: 120px; }
+
+    /* ── 按钮 ── */
+    #StrmGuardPage .sg-btn {
+        background: #52b54b; color: #fff; border: 0; border-radius: 6px; padding: 12px 18px;
+        cursor: pointer; font-size: 1em; font-family: inherit; width: 100%; margin-top: 6px;
+    }
+    #StrmGuardPage .sg-btn.secondary {
+        background: rgba(128,128,128,.2); color: inherit; width: auto; padding: 9px 14px;
+        margin: 0; font-size: .9em;
+    }
+    #StrmGuardPage .sg-btn:active { transform: translateY(1px); }
+    #StrmGuardPage .sg-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px 0; }
+    #StrmGuardPage .sg-status { opacity: .8; font-size: .85em; min-height: 1.2em; margin: 8px 0; }
+
+    /* ── 表格 ── */
+    #StrmGuardPage .sg-tblwrap { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 10px 0 0 0; }
+    #StrmGuardPage .sg-table { width: 100%; min-width: 620px; border-collapse: collapse; font-size: .85em; }
+    #StrmGuardPage .sg-table th, #StrmGuardPage .sg-table td {
+        border-bottom: 1px solid rgba(128,128,128,.22); padding: 8px 6px; text-align: left; vertical-align: top;
+    }
+    #StrmGuardPage .sg-table th { font-weight: 600; opacity: .8; white-space: nowrap; }
+</style>
+
 <div class="content-primary sg-wrap">
 
-    <div class="sg-actions">
-        <button id="sgSave" class="sg-btn">保存配置</button>
-        <button id="sgReload" class="sg-btn secondary">重新载入</button>
-        <button id="sgStatusBtn" class="sg-btn secondary">刷新状态</button>
-        <span id="sgStatus" class="sg-status"></span>
+    <div class="sg-tabs" role="tablist">
+        <button type="button" class="sg-tab active" data-tab="general">通用</button>
+        <button type="button" class="sg-tab" data-tab="gate">风控探测</button>
+        <button type="button" class="sg-tab" data-tab="meta">刮削字幕</button>
+        <button type="button" class="sg-tab" data-tab="library">媒体库</button>
+        <button type="button" class="sg-tab" data-tab="server">服务端</button>
     </div>
 
-    <div class="sg-section">
-        <h2>总开关</h2>
-        <div class="sg-row"><label>增量入库</label><input type="checkbox" id="EnableInventory" /></div>
-        <div class="sg-row"><label>媒体信息探测</label><input type="checkbox" id="EnableProbe" /></div>
-        <div class="sg-row"><label>中文刮削（TMDB）</label><input type="checkbox" id="EnableScrape" /></div>
-        <div class="sg-row"><label>字幕落地（OpenSubtitles）</label><input type="checkbox" id="EnableSubtitle" /></div>
-        <div class="sg-row"><label>播放源接管（beta）</label><input type="checkbox" id="EnableSourceOverride" />
-            <div class="sg-hint">默认关闭。开启后插件会在播放时重新解析 strm 里的地址；请先在小库验证不会出现重复播放源。</div>
-        </div>
+    <div class="sg-toolbar">
+        <button type="button" class="sg-btn secondary" id="sgReload">重新载入</button>
+        <button type="button" class="sg-btn secondary" id="sgStatusBtn">刷新状态</button>
     </div>
+    <div id="sgStatus" class="sg-status"></div>
 
-    <div class="sg-section">
-        <h2>库路径与入库</h2>
-        <div class="sg-row"><label>STRM 根目录</label><input type="text" id="StrmRoots" placeholder="/mnt/strm;/mnt/strm2" />
-            <div class="sg-hint">多个用英文分号分隔。留空则使用 Emby 媒体库已配置的路径。</div>
-        </div>
-        <div class="sg-row"><label>跳过目录名</label><input type="text" id="ExcludeFolders" /></div>
-        <div class="sg-row"><label>每批上报数量</label><input type="number" id="InventoryBatchSize" min="10" /></div>
-        <div class="sg-row"><label>批次间隔（毫秒）</label><input type="number" id="InventoryBatchDelayMs" min="0" /></div>
-        <div class="sg-row"><label>精准上报文件变更</label><input type="checkbox" id="ReportFileSystemChanged" /></div>
-        <div class="sg-row"><label>额外排一次全库扫描</label><input type="checkbox" id="QueueFullLibraryScan" /></div>
-        <div class="sg-row"><label>删除磁盘上已消失的条目</label><input type="checkbox" id="DeleteMissingItems" /></div>
-        <div class="sg-row"><label>检测 strm 目标可达性</label><input type="checkbox" id="ValidateStrmTargets" />
-            <div class="sg-hint">会主动请求一次目标地址（Range: bytes=0-1），走风控闸门，开启后首次运行会比较慢。</div>
-        </div>
-    </div>
+    <!-- ══════════ 1. 通用 ══════════ -->
+    <div class="sg-panel active" id="sgPanel-general">
 
-    <div class="sg-section">
-        <h2>网盘风控</h2>
-        <div class="sg-row"><label>普通域名每分钟请求数</label><input type="number" id="PerHostRequestsPerMinute" min="1" /></div>
-        <div class="sg-row"><label>风控重点域名</label><input type="text" id="StrictHosts" />
-            <div class="sg-hint">逗号分隔，按域名后缀匹配：115.com / aliyundrive.com / quark.cn …</div>
-        </div>
-        <div class="sg-row"><label>重点域名每分钟请求数</label><input type="number" id="StrictHostRequestsPerMinute" min="1" /></div>
-        <div class="sg-row"><label>单域名并发上限</label><input type="number" id="PerHostConcurrency" min="1" />
-            <div class="sg-hint">改动后需要重启 Emby 生效。</div>
-        </div>
-        <div class="sg-row"><label>请求超时（毫秒）</label><input type="number" id="RequestTimeoutMs" min="3000" /></div>
-        <div class="sg-row"><label>连续失败熔断阈值</label><input type="number" id="BreakerFailureThreshold" min="1" /></div>
-        <div class="sg-row"><label>熔断冷静期（秒）</label><input type="number" id="BreakerCooldownSeconds" min="10" /></div>
-        <div class="sg-row"><label>启用静默时段</label><input type="checkbox" id="QuietHoursEnabled" /></div>
-        <div class="sg-row"><label>静默时段（起-止，小时）</label>
-            <input type="number" id="QuietHoursStartHour" min="0" max="23" style="max-width:90px" />
-            <input type="number" id="QuietHoursEndHour" min="0" max="23" style="max-width:90px" />
-        </div>
-    </div>
-
-    <div class="sg-section">
-        <h2>媒体信息探测</h2>
-        <div class="sg-row"><label>每分钟探测条目数</label><input type="number" id="ProbePerMinute" min="1" /></div>
-        <div class="sg-row"><label>只探测缺少码流信息的条目</label><input type="checkbox" id="ProbeOnlyMissingStreams" /></div>
-        <div class="sg-row"><label>单次任务上限</label><input type="number" id="ProbeMaxPerRun" min="1" /></div>
-    </div>
-
-    <div class="sg-section">
-        <h2>刮削（TMDB）</h2>
-        <div class="sg-row"><label>TMDB API Key</label><input type="password" id="TmdbApiKey" placeholder="v3 api key" /></div>
-        <div class="sg-row"><label>主语言</label><input type="text" id="TmdbLanguage" placeholder="zh-CN" /></div>
-        <div class="sg-row"><label>兜底语言</label><input type="text" id="TmdbFallbackLanguage" placeholder="en-US" /></div>
-        <div class="sg-row"><label>海报尺寸</label><input type="text" id="PosterSize" placeholder="w500" /></div>
-        <div class="sg-row"><label>背景图尺寸</label><input type="text" id="BackdropSize" placeholder="w1280" /></div>
-        <div class="sg-row"><label>写 NFO</label><input type="checkbox" id="WriteNfo" /></div>
-        <div class="sg-row"><label>下载海报/背景图</label><input type="checkbox" id="DownloadImages" /></div>
-        <div class="sg-row"><label>覆盖已有 NFO</label><input type="checkbox" id="OverwriteExistingNfo" /></div>
-        <div class="sg-row"><label>覆盖已有图片</label><input type="checkbox" id="OverwriteExistingPoster" /></div>
-        <div class="sg-row"><label>每分钟刮削条目数</label><input type="number" id="ScrapePerMinute" min="1" /></div>
-    </div>
-
-    <div class="sg-section">
-        <h2>字幕（OpenSubtitles）</h2>
-        <div class="sg-row"><label>Api-Key</label><input type="password" id="OpenSubtitlesApiKey" /></div>
-        <div class="sg-row"><label>用户名</label><input type="text" id="OpenSubtitlesUsername" /></div>
-        <div class="sg-row"><label>密码</label><input type="password" id="OpenSubtitlesPassword" /></div>
-        <div class="sg-row"><label>语言优先级</label><input type="text" id="SubtitleLanguages" placeholder="zh-cn,zh-tw,en" />
-            <div class="sg-hint">按顺序尝试，命中即停。OpenSubtitles 的语言代码用小写连字符。</div>
-        </div>
-        <div class="sg-row"><label>已有字幕则跳过</label><input type="checkbox" id="SubtitleSkipIfExists" /></div>
-        <div class="sg-row"><label>转成 UTF-8</label><input type="checkbox" id="SubtitleConvertToUtf8" />
-            <div class="sg-hint">强烈建议开启：中文外挂字幕大量是 GBK，不转码会乱码。</div>
-        </div>
-        <div class="sg-row"><label>每分钟处理条目数</label><input type="number" id="SubtitlePerMinute" min="1" /></div>
-    </div>
-
-    <div class="sg-section">
-        <h2>媒体信息旁车（mediainfo sidecar）</h2>
-        <div class="sg-row"><label>启用媒体信息旁车</label><input type="checkbox" id="EnableMediaInfoCache" />
-            <div class="sg-hint">把已探测到的码流写成 <code>同名-mediainfo.xml</code>；库重建/换机后直接回填，不再请求网盘。对应「神医助手」的预提取 + MediaInfoKeeper 的持久化思路。</div>
-        </div>
-        <div class="sg-row"><label>探测前先回填旁车</label><input type="checkbox" id="MediaInfoRestoreBeforeProbe" />
-            <div class="sg-hint">有旁车就直接写回 Emby（零网络请求），没有才去远端探测——这是大量 strm 库最省额度的一条路径。</div>
-        </div>
-        <div class="sg-row"><label>单次任务上限</label><input type="number" id="MediaInfoCachePerRun" min="10" /></div>
-    </div>
-
-    <div class="sg-section">
-        <h2>媒体库范围（不勾 = 全部库）</h2>
-        <div class="sg-hint">
-            入库 / 探测 / 刮削 / 字幕 / 补图 / 多版本 都只处理这里勾选的库。范围随插件配置一起保存，
-            点「应用范围」立即生效，不用重启。改完之后建议跑一次「立即增量入库」。
-        </div>
-        <table class="sg-table" style="margin-top:8px">
-            <thead><tr><th style="width:36px"></th><th>库名</th><th>类型</th><th>路径</th><th>实时监控</th><th>TMDb</th><th>原生多版本</th></tr></thead>
-            <tbody id="sgLibRows"><tr><td colspan="7">读取中…</td></tr></tbody>
-        </table>
-        <div id="sgLibHint" class="sg-status"></div>
-        <div style="margin-top:10px">
-            <button class="sg-btn secondary" id="sgLibAll">全选</button>
-            <button class="sg-btn secondary" id="sgLibNone">清空（=全部库）</button>
-            <button class="sg-btn secondary" id="sgLibReload">重新读取</button>
-            <button class="sg-btn" id="sgLibSave">应用范围</button>
-        </div>
-    </div>
-
-    <div class="sg-section">
-        <h2>批量改媒体库设置（作用到上面勾选的库）</h2>
-        <div class="sg-hint">
-            只勾你要改的那几项，没勾的保持原样。写回走 Emby 自己的 <code>UpdateLibraryOptions</code>，
-            不直接改 options.xml。改完可以顺手跑一次「立即增量入库」让新设置生效。
-        </div>
-        <div class="sg-row"><label>实时监控</label><select id="sgLibRealtime" class="sg-tri"><option value="">不改</option><option value="true">开</option><option value="false">关</option></select>
-            <div class="sg-hint">strm 库建议开：小雅/CD2 生成新文件后 Emby 能立刻感知。关掉则只靠插件的增量入库上报。</div>
-        </div>
-        <div class="sg-row"><label>TMDb 元数据/图片</label><select id="sgLibTmdb" class="sg-tri"><option value="">不改</option><option value="true">抓（放首位）</option><option value="false">移除</option></select>
-            <div class="sg-hint">把 <code>TheMovieDb</code> 放到 Movie/Series 的抓取器首位。若你用插件自己刮削写 NFO，建议**不要**开，避免 Emby 再刮一遍。</div>
-        </div>
-        <div class="sg-row"><label>原生按元数据合并多版本</label><select id="sgLibMultiVersion" class="sg-tri"><option value="">不改</option><option value="true">开</option><option value="false">关</option></select>
-            <div class="sg-hint">打开 <code>EnableMultiVersionByMetadata</code>：同一部片（同 tmdbid）的多个 strm 会在客户端合成一个条目，**不需要改文件名**。小雅这类同步库请用这个，不要用改名。</div>
-        </div>
-        <div class="sg-row"><label>保存本地元数据</label><select id="sgLibSaveLocal" class="sg-tri"><option value="">不改</option><option value="true">开</option><option value="false">关</option></select>
-            <div class="sg-hint">让 Emby 把刮削结果写回媒体目录（.nfo/图片）。插件已经会写 NFO 时可以关掉。</div>
-        </div>
-        <div class="sg-row"><label>字幕下载语言</label><input type="text" id="sgLibSubLangs" placeholder="chi,eng" />
-            <div class="sg-hint">支持填 <code>zh-cn</code> / <code>chi</code> / <code>eng</code>，内部归一成 Emby 用的三字母码。留空 = 不改。</div>
-        </div>
-        <div class="sg-row"><label>元数据语言</label><input type="text" id="sgLibMetaLang" placeholder="zh-CN" />
-            <div class="sg-hint">库级首选元数据语言，常用 <code>zh-CN</code> / <code>zh-SG</code> / <code>en</code>。留空 = 不改。</div>
-        </div>
-        <div style="margin-top:10px">
-            <button class="sg-btn" id="sgLibApply">一键应用</button>
-        </div>
-    </div>
-
-    <div class="sg-section">
-        <h2>多版本合并</h2>
-        <div class="sg-row"><label>启用多版本合并</label><input type="checkbox" id="EnableMultiVersion" />
-            <div class="sg-hint">单独开这个开关不会改任何文件，具体动作由下面的「处理模式」决定。</div>
-        </div>
-        <div class="sg-row"><label>处理模式</label>
-            <select id="MultiVersionMode">
-                <option value="report">只出报告（默认，绝对不改文件）</option>
-                <option value="metadata">用 Emby 原生按元数据合并（不改文件名）</option>
-                <option value="rename">按规则重命名 strm（会破坏同步工具识别）</option>
-            </select>
-            <div class="sg-hint">
-                <b>report</b>：生成 <code>multiversion-*.csv</code>，只告诉你哪几组可以合并。<br />
-                <b>metadata</b>：给勾选的库打开「按元数据合并」，靠 tmdbid 归并，文件名一个都不动——小雅/CD2 这类按路径或哈希同步的库必须用这个。<br />
-                <b>rename</b>：改成 <code>文件夹名 - 版本描述.strm</code>。同步工具会认为「旧文件被删、多了一个新文件」，可能触发重复下载，只在手动整理过的静态库上用。
+        <div class="sg-sec">
+            <h3>总开关</h3>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="EnableInventory" /><span>增量入库</span></label>
+                <div class="sg-hint">扫描 strm 目录，把新增/变更的文件上报给 Emby。整套流程的入口，建议常开。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="EnableProbe" /><span>媒体信息探测</span></label>
+                <div class="sg-hint">对没有码流信息（分辨率/编码/音轨）的条目做一次探测，走风控闸门限速。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="EnableScrape" /><span>中文刮削（TMDB）</span></label>
+                <div class="sg-hint">给缺元数据的条目补简介、标题、海报。已开 Emby 自带 TMDb 抓取器时可只留插件这一条。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="EnableSubtitle" /><span>字幕落地（OpenSubtitles）</span></label>
+                <div class="sg-hint">按语言优先级找外挂字幕并写进媒体目录，需要填 OpenSubtitles 的 Api-Key（见「刮削字幕」页）。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="EnableSourceOverride" /><span>播放源接管（beta）</span></label>
+                <div class="sg-hint">默认关闭。开启后播放时重新解析 strm 里的地址；请先在小库验证不会出现重复播放源。</div>
             </div>
         </div>
-        <div class="sg-row"><label>同步重命名旁车文件</label><input type="checkbox" id="MultiVersionRenameCompanions" />
-            <div class="sg-hint">仅在 rename 模式下有意义：把同名 .nfo / .srt / .jpg / -mediainfo.json 一起改名。</div>
+
+        <div class="sg-sec">
+            <h3>库路径与入库</h3>
+            <div class="sg-field">
+                <label class="sg-label" for="StrmRoots">STRM 根目录</label>
+                <input type="text" id="StrmRoots" placeholder="/mnt/strm;/mnt/strm2" />
+                <div class="sg-hint">多个用英文分号分隔。留空则使用 Emby 媒体库已配置的路径（推荐留空，避免与库路径不一致）。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="ExcludeFolders">跳过目录名</label>
+                <input type="text" id="ExcludeFolders" placeholder="#recycle;@eaDir;@Recycle" />
+                <div class="sg-hint">逗号分隔。小雅/CD2 常见的回收站、缩略图目录都可以写这里。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="InventoryBatchSize">每批上报数量</label>
+                <input type="number" class="sg-num" id="InventoryBatchSize" min="10" />
+                <div class="sg-hint">参考值 200。库很大时一次上报上万条会长时间占满 Emby 的入库队列，分批更稳。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="InventoryBatchDelayMs">批次间隔（毫秒）</label>
+                <input type="number" class="sg-num" id="InventoryBatchDelayMs" min="0" />
+                <div class="sg-hint">参考值 800。间隔太小等于没分批；太大则整轮入库拉得很长。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="ReportFileSystemChanged" /><span>精准上报文件变更</span></label>
+                <div class="sg-hint">只把变化的文件交给 Emby，而不是整库重扫。strm 库必须开。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="QueueFullLibraryScan" /><span>额外排一次全库扫描</span></label>
+                <div class="sg-hint">默认关。只在怀疑 Emby 自己的监视漏了文件时临时开一次。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="DeleteMissingItems" /><span>删除磁盘上已消失的条目</span></label>
+                <div class="sg-hint">默认关。打开后同步工具删文件会同步删条目；小雅这类每天变动的库建议开，避免条目越攒越多。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="ValidateStrmTargets" /><span>检测 strm 目标可达性</span></label>
+                <div class="sg-hint">会主动请求一次目标地址（Range: bytes=0-1），走风控闸门，开启后首次运行会比较慢。</div>
+            </div>
         </div>
+
+        <div class="sg-sec">
+            <h3>播放感知与每日维护</h3>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="PauseOnPlayback" /><span>有人在看时不干活</span></label>
+                <div class="sg-hint">检测到任意会话正在播放，所有 strm 任务自动让路（静默时段同理）。建议常开。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="EnableMaintenance" /><span>启用每日维护任务</span></label>
+                <div class="sg-hint">每天 04:00 记录服务端体检报告并做一次内存回收。</div>
+            </div>
+        </div>
+
+        <button type="button" class="sg-btn sg-save" data-save>保存</button>
     </div>
 
-    <div class="sg-section">
-        <h2>缺失海报补充</h2>
-        <div class="sg-row"><label>启用补图</label><input type="checkbox" id="EnablePosterFill" />
-            <div class="sg-hint">只给「没有封面」的电影条目补 poster/fanart，不覆盖已有图片。图片落到媒体目录并写入 Emby 图像表。</div>
+    <!-- ══════════ 2. 风控探测 ══════════ -->
+    <div class="sg-panel" id="sgPanel-gate">
+
+        <div class="sg-sec">
+            <h3>网盘风控</h3>
+            <div class="sg-field">
+                <label class="sg-label" for="PerHostRequestsPerMinute">普通域名每分钟请求数</label>
+                <input type="number" class="sg-num" id="PerHostRequestsPerMinute" min="1" />
+                <div class="sg-hint">参考值 60。插件对每个域名单独计数，超限就排队等待，不会直接失败。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="StrictHosts">风控重点域名</label>
+                <input type="text" id="StrictHosts" placeholder="115.com,aliyundrive.com,quark.cn" />
+                <div class="sg-hint">逗号分隔，按域名后缀匹配。115 分享直链、夸克、阿里云盘这类容易触发 429 的放这里。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="StrictHostRequestsPerMinute">重点域名每分钟请求数</label>
+                <input type="number" class="sg-num" id="StrictHostRequestsPerMinute" min="1" />
+                <div class="sg-hint">参考值 12。115 实测超过 20 次/分就容易连续 429；先 12，稳住了再往 16 试。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="PerHostConcurrency">单域名并发上限</label>
+                <input type="number" class="sg-num" id="PerHostConcurrency" min="1" />
+                <div class="sg-hint">参考值 1（风控库）/ 4（普通库）。改动后需要重启 Emby 生效。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="RequestTimeoutMs">请求超时（毫秒）</label>
+                <input type="number" class="sg-num" id="RequestTimeoutMs" min="3000" />
+                <div class="sg-hint">参考值 20000。网盘直链首包经常要 3～8 秒，设太短会把正常请求算成失败。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="BreakerFailureThreshold">连续失败熔断阈值</label>
+                <input type="number" class="sg-num" id="BreakerFailureThreshold" min="1" />
+                <div class="sg-hint">参考值 5。同一域名连续失败这么多次就进入冷静期，避免把限流打成封号。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="BreakerCooldownSeconds">熔断冷静期（秒）</label>
+                <input type="number" class="sg-num" id="BreakerCooldownSeconds" min="10" />
+                <div class="sg-hint">参考值 600。冷静期内该域名所有请求直接跳过，任务会记日志继续跑别的域名。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="QuietHoursEnabled" /><span>启用静默时段</span></label>
+                <div class="sg-hint">夜间整点区间内不做任何网盘请求，适合白天挂机、夜里跑同步的场景。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label">静默时段（起 - 止，小时）</label>
+                <div class="sg-row-inline">
+                    <input type="number" id="QuietHoursStartHour" min="0" max="23" />
+                    <span class="sg-hint" style="margin:0">至</span>
+                    <input type="number" id="QuietHoursEndHour" min="0" max="23" />
+                </div>
+                <div class="sg-hint">参考值 2 - 7。跨零点直接写起 &gt; 止（例如 23 - 6）。</div>
+            </div>
         </div>
-        <div class="sg-row"><label>单次任务上限</label><input type="number" id="PosterFillPerRun" min="10" /></div>
+
+        <div class="sg-sec">
+            <h3>媒体信息探测</h3>
+            <div class="sg-field">
+                <label class="sg-label" for="ProbePerMinute">每分钟探测条目数</label>
+                <input type="number" class="sg-num" id="ProbePerMinute" min="1" />
+                <div class="sg-hint">参考值 6。一次探测要读文件头，网盘库别设太快。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="ProbeOnlyMissingStreams" /><span>只探测缺少码流信息的条目</span></label>
+                <div class="sg-hint">建议开。已探测过的条目不再重复请求，省额度。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="ProbeMaxPerRun">单次任务上限</label>
+                <input type="number" class="sg-num" id="ProbeMaxPerRun" min="1" />
+                <div class="sg-hint">参考值 300。一次跑太多会让整轮任务拖过下一次调度时间。</div>
+            </div>
+        </div>
+
+        <div class="sg-sec">
+            <h3>媒体信息旁车（mediainfo sidecar）</h3>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="EnableMediaInfoCache" /><span>启用媒体信息旁车</span></label>
+                <div class="sg-hint">把已探测到的码流写成 <code>同名-mediainfo.xml</code>；库重建/换机后直接回填，不再请求网盘。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="MediaInfoRestoreBeforeProbe" /><span>探测前先回填旁车</span></label>
+                <div class="sg-hint">有旁车就直接写回 Emby（零网络请求），没有才去远端探测——大量 strm 库最省额度的一条路径。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="MediaInfoCachePerRun">单次任务上限</label>
+                <input type="number" class="sg-num" id="MediaInfoCachePerRun" min="10" />
+                <div class="sg-hint">参考值 500。</div>
+            </div>
+        </div>
+
+        <button type="button" class="sg-btn sg-save" data-save>保存</button>
     </div>
 
-    <div class="sg-section">
-        <h2>多源刮削（TMDB + 豆瓣 + OMDb + Fanart.tv）</h2>
-        <div class="sg-row"><label>豆瓣评分/简介</label><input type="checkbox" id="EnableDouban" />
-            <div class="sg-hint">按标题搜索豆瓣，取最接近条目；评分写进 NFO 的 ratings，简介补中文。请求走浏览器 UA，命中后按「豆瓣每分钟」限速。</div>
+    <!-- ══════════ 3. 刮削字幕 ══════════ -->
+    <div class="sg-panel" id="sgPanel-meta">
+
+        <div class="sg-sec">
+            <h3>刮削（TMDB）</h3>
+            <div class="sg-field">
+                <label class="sg-label" for="TmdbApiKey">TMDB API Key</label>
+                <input type="password" id="TmdbApiKey" placeholder="v3 api key" />
+                <div class="sg-hint">TMDB 控制台里的 v3 api key（32 位）。填了才能刮简介和海报。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="TmdbLanguage">主语言</label>
+                <input type="text" id="TmdbLanguage" placeholder="zh-CN" />
+                <div class="sg-hint">参考值 zh-CN。想要港台译名用 zh-TW / zh-HK。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="TmdbFallbackLanguage">兜底语言</label>
+                <input type="text" id="TmdbFallbackLanguage" placeholder="en-US" />
+                <div class="sg-hint">参考值 en-US。主语言没简介时用这条兜底，避免条目空着。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="PosterSize">海报尺寸</label>
+                <input type="text" id="PosterSize" placeholder="w500" />
+                <div class="sg-hint">参考值 w500。手机和电视都够；要更清晰用 original，但流量和入库时间翻倍。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="BackdropSize">背景图尺寸</label>
+                <input type="text" id="BackdropSize" placeholder="w1280" />
+                <div class="sg-hint">参考值 w1280。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="WriteNfo" /><span>写 NFO</span></label>
+                <div class="sg-hint">建议开。NFO 落在媒体目录，重装 Emby 或换机后元数据不丢。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="DownloadImages" /><span>下载海报 / 背景图</span></label>
+                <div class="sg-hint">和 NFO 配套；已有图片时不覆盖（见下一项）。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="OverwriteExistingNfo" /><span>覆盖已有 NFO</span></label>
+                <div class="sg-hint">默认关。手工修过 NFO 的库千万别开。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="OverwriteExistingPoster" /><span>覆盖已有图片</span></label>
+                <div class="sg-hint">默认关。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="ScrapePerMinute">每分钟刮削条目数</label>
+                <input type="number" class="sg-num" id="ScrapePerMinute" min="1" />
+                <div class="sg-hint">参考值 20。TMDB 限流宽松，主要受网盘图片下载拖累。</div>
+            </div>
         </div>
-        <div class="sg-row"><label>抓取豆瓣条目详情</label><input type="checkbox" id="DoubanFetchDetail" />
-            <div class="sg-hint">关闭则只用搜索接口返回的 id/标题/年份，请求量减半但拿不到简介和评分。</div>
+
+        <div class="sg-sec">
+            <h3>多源聚合（豆瓣 / OMDb / Fanart.tv）</h3>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="EnableDouban" /><span>豆瓣评分 / 简介</span></label>
+                <div class="sg-hint">按标题搜索豆瓣取最接近条目；评分写进 NFO 的 ratings，简介补中文。请求走浏览器 UA。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="DoubanFetchDetail" /><span>抓取豆瓣条目详情</span></label>
+                <div class="sg-hint">关闭则只用搜索接口返回的 id/标题/年份，请求量减半但拿不到简介和评分。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="DoubanPerMinute">豆瓣每分钟请求数</label>
+                <input type="number" class="sg-num" id="DoubanPerMinute" min="1" max="30" />
+                <div class="sg-hint">参考值 6。豆瓣对高频 IP 会 403 并要求验证，触发后本任务熔断并记日志。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="EnableOmdb" /><span>OMDb 评分</span></label>
+                <div class="sg-hint">免费 key 每天 1000 次；拿 IMDb 评分与分级（mpaa）。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="OmdbApiKey">OMDb API Key</label>
+                <input type="password" id="OmdbApiKey" placeholder="http://www.omdbapi.com/apikey.aspx" />
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="EnableFanart" /><span>Fanart.tv 图片</span></label>
+                <div class="sg-hint">补 clearlogo（透明台标/片名 logo）和高清背景图，封面墙明显更好看。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="FanartApiKey">Fanart.tv API Key</label>
+                <input type="password" id="FanartApiKey" />
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="PreferFanartBackdrop" /><span>背景图优先用 Fanart</span></label>
+                <div class="sg-hint">默认 TMDB 背景优先；勾上则 Fanart 背景优先（通常分辨率更高、无水印）。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="WriteClearlogo" /><span>写 clearlogo.png</span></label>
+                <div class="sg-hint">与 poster/fanart 同目录，命名 clearlogo.png + 「文件名-clearlogo.png」。</div>
+            </div>
         </div>
-        <div class="sg-row"><label>豆瓣每分钟请求数</label><input type="number" id="DoubanPerMinute" min="1" max="30" />
-            <div class="sg-hint">建议 6；豆瓣对高频 IP 会返回 403 并要求验证，触发后本任务会熔断并记日志。</div>
+
+        <div class="sg-sec">
+            <h3>字幕（OpenSubtitles）</h3>
+            <div class="sg-field">
+                <label class="sg-label" for="OpenSubtitlesApiKey">Api-Key</label>
+                <input type="password" id="OpenSubtitlesApiKey" />
+                <div class="sg-hint">OpenSubtitles 新版 REST 的 Api-Key（注册后在个人中心生成），不是旧版用户名密码。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="OpenSubtitlesUsername">用户名</label>
+                <input type="text" id="OpenSubtitlesUsername" />
+                <div class="sg-hint">可留空；填了配额更高。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="OpenSubtitlesPassword">密码</label>
+                <input type="password" id="OpenSubtitlesPassword" />
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="SubtitleLanguages">语言优先级</label>
+                <input type="text" id="SubtitleLanguages" placeholder="zh-cn,zh-tw,en" />
+                <div class="sg-hint">参考值 zh-cn,zh-tw,en。按顺序尝试，命中即停；OpenSubtitles 的语言码用小写连字符。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="SubtitleSkipIfExists" /><span>已有字幕则跳过</span></label>
+                <div class="sg-hint">建议开，避免同一部片反复下载。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="SubtitleConvertToUtf8" /><span>转成 UTF-8</span></label>
+                <div class="sg-hint">强烈建议开启：中文外挂字幕大量是 GBK，不转码会乱码。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="SubtitlePerMinute">每分钟处理条目数</label>
+                <input type="number" class="sg-num" id="SubtitlePerMinute" min="1" />
+                <div class="sg-hint">参考值 10。OpenSubtitles 免费账号有下载数限制。</div>
+            </div>
         </div>
-        <div class="sg-row"><label>OMDb 评分</label><input type="checkbox" id="EnableOmdb" />
-            <div class="sg-hint">免费 key 每天 1000 次；拿 IMDb 评分与分级（mpaa）。</div>
+
+        <div class="sg-sec">
+            <h3>缺失海报补充</h3>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="EnablePosterFill" /><span>启用补图</span></label>
+                <div class="sg-hint">只给「没有封面」的电影条目补 poster/fanart，不覆盖已有图片；图片落到媒体目录并写入 Emby 图像表。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="PosterFillPerRun">单次任务上限</label>
+                <input type="number" class="sg-num" id="PosterFillPerRun" min="10" />
+                <div class="sg-hint">参考值 200。</div>
+            </div>
         </div>
-        <div class="sg-row"><label>OMDb API Key</label><input type="password" id="OmdbApiKey" placeholder="http://www.omdbapi.com/apikey.aspx" /></div>
-        <div class="sg-row"><label>Fanart.tv 图片</label><input type="checkbox" id="EnableFanart" />
-            <div class="sg-hint">补 clearlogo（透明台标/片名 logo）和高清背景图，Emby 封面墙明显更好看。</div>
-        </div>
-        <div class="sg-row"><label>Fanart.tv API Key</label><input type="password" id="FanartApiKey" /></div>
-        <div class="sg-row"><label>背景图优先用 Fanart</label><input type="checkbox" id="PreferFanartBackdrop" />
-            <div class="sg-hint">默认 TMDB 背景优先；勾上则 Fanart 背景优先（通常分辨率更高、无水印）。</div>
-        </div>
-        <div class="sg-row"><label>写 clearlogo.png</label><input type="checkbox" id="WriteClearlogo" />
-            <div class="sg-hint">与 poster/fanart 同目录，命名 clearlogo.png + 「文件名-clearlogo.png」。</div>
-        </div>
+
+        <button type="button" class="sg-btn sg-save" data-save>保存</button>
     </div>
 
-    <div class="sg-section">
-        <h2>局域网代理（302 跳转 / 签名直链）</h2>
-        <div class="sg-row"><label>启用局域网代理</label><input type="checkbox" id="EnableLanProxy" />
-            <div class="sg-hint">把播放请求变成 <code>http://内网地址:8096/StrmGuard/Proxy?p=..&amp;e=..&amp;k=..</code>，
-                由插件现场读 strm 最新直链再 302 过去。好处：直链过期不用重扫；坏处：多一跳、需服务端能访问到直链。</div>
+    <!-- ══════════ 4. 媒体库 ══════════ -->
+    <div class="sg-panel" id="sgPanel-library">
+
+        <div class="sg-sec">
+            <h3>媒体库范围</h3>
+            <div class="sg-hint">
+                入库 / 探测 / 刮削 / 字幕 / 补图 / 多版本 都只处理这里勾选的库。<b>全选 = 留空 = 全部库</b>（以后新增的库自动纳入）。
+                点「应用范围」立即生效，不用重启。
+            </div>
+            <div class="sg-tblwrap">
+                <table class="sg-table">
+                    <thead><tr><th style="width:34px"></th><th>库名</th><th>类型</th><th>路径</th><th>实时监控</th><th>TMDb</th><th>原生多版本</th></tr></thead>
+                    <tbody id="sgLibRows"><tr><td colspan="7">读取中…</td></tr></tbody>
+                </table>
+            </div>
+            <div id="sgLibHint" class="sg-status"></div>
+            <div class="sg-toolbar" style="margin-top:12px">
+                <button type="button" class="sg-btn secondary" id="sgLibAll">全选</button>
+                <button type="button" class="sg-btn secondary" id="sgLibNone">清空（=全部库）</button>
+                <button type="button" class="sg-btn secondary" id="sgLibReload">重新读取</button>
+                <button type="button" class="sg-btn secondary" id="sgLibSave">应用范围</button>
+            </div>
         </div>
-        <div class="sg-row"><label>代理地址前缀</label><input type="text" id="ProxyBaseUrl" placeholder="http://192.168.1.10:8096" />
-            <div class="sg-hint">留空则用 Emby 服务配置里的本机地址；公网访问请填反代后的地址（Nginx/Caddy 需放行 /StrmGuard/Proxy）。</div>
+
+        <div class="sg-sec">
+            <h3>批量改媒体库设置（作用到上面勾选的库）</h3>
+            <div class="sg-hint">只改你选了值的那几项，没选的保持原样。写回走 Emby 自己的库配置 API，不直接改 options.xml。</div>
+
+            <div class="sg-field">
+                <label class="sg-label" for="sgLibRealtime">实时监控</label>
+                <select id="sgLibRealtime" class="sg-tri">
+                    <option value="">不改</option><option value="true">开</option><option value="false">关</option>
+                </select>
+                <div class="sg-hint">strm 库建议开：小雅/CD2 生成新文件后 Emby 能立刻感知；关掉则只靠插件的增量入库上报。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="sgLibTmdb">TMDb 元数据 / 图片</label>
+                <select id="sgLibTmdb" class="sg-tri">
+                    <option value="">不改</option><option value="true">抓（放首位）</option><option value="false">移除</option>
+                </select>
+                <div class="sg-hint">把 <code>TheMovieDb</code> 放到 Movie/Series 的抓取器首位。若用插件自己刮削写 NFO，建议不要开，避免 Emby 再刮一遍。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="sgLibMultiVersion">原生按元数据合并多版本</label>
+                <select id="sgLibMultiVersion" class="sg-tri">
+                    <option value="">不改</option><option value="true">开</option><option value="false">关</option>
+                </select>
+                <div class="sg-hint">打开后同一部片（同 tmdbid）的多个 strm 会在客户端合成一个条目，<b>不需要改文件名</b>。小雅这类同步库请用这个。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="sgLibSaveLocal">保存本地元数据</label>
+                <select id="sgLibSaveLocal" class="sg-tri">
+                    <option value="">不改</option><option value="true">开</option><option value="false">关</option>
+                </select>
+                <div class="sg-hint">让 Emby 把刮削结果写回媒体目录（.nfo/图片）。插件已经会写 NFO 时可以关掉。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="sgLibSubLangs">字幕下载语言</label>
+                <input type="text" id="sgLibSubLangs" placeholder="chi,eng" />
+                <div class="sg-hint">支持 zh-cn / chi / eng，内部归一成 Emby 用的三字母码。留空 = 不改。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="sgLibMetaLang">元数据语言</label>
+                <input type="text" id="sgLibMetaLang" placeholder="zh-CN" />
+                <div class="sg-hint">库级首选元数据语言，常用 zh-CN / zh-SG / en。留空 = 不改。</div>
+            </div>
+            <button type="button" class="sg-btn" id="sgLibApply">一键应用到勾选的库</button>
         </div>
-        <div class="sg-row"><label>签名密钥</label><input type="password" id="ProxySecret" placeholder="留空自动生成 32 字节随机密钥" />
-            <div class="sg-hint">HMAC-SHA256。换密钥后所有已发链接立即失效，谨慎操作。</div>
+
+        <div class="sg-sec">
+            <h3>多版本合并</h3>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="EnableMultiVersion" /><span>启用多版本合并</span></label>
+                <div class="sg-hint">单独开这个开关不会改任何文件，具体动作由下面的「处理模式」决定。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="MultiVersionMode">处理模式</label>
+                <select id="MultiVersionMode">
+                    <option value="report">只出报告（默认，绝对不改文件）</option>
+                    <option value="metadata">用 Emby 原生按元数据合并（不改文件名）</option>
+                    <option value="rename">按规则重命名 strm（会破坏同步工具识别）</option>
+                </select>
+                <div class="sg-hint">
+                    <b>report</b>：生成 <code>multiversion-*.csv</code>，只告诉你哪几组可以合并。<br />
+                    <b>metadata</b>：给勾选的库打开「按元数据合并」，靠 tmdbid 归并，文件名一个都不动——小雅/CD2 这类按路径或哈希同步的库必须用这个。<br />
+                    <b>rename</b>：改成 <code>文件夹名 - 版本描述.strm</code>。同步工具会认为「旧文件被删、多了一个新文件」，可能触发重复下载，只在手动整理过的静态库上用。
+                </div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="MultiVersionRenameCompanions" /><span>同步重命名旁车文件</span></label>
+                <div class="sg-hint">仅在 rename 模式下有意义：把同名 .nfo / .srt / .jpg / -mediainfo.json 一起改名。</div>
+            </div>
         </div>
-        <div class="sg-row"><label>链接有效期（分钟）</label><input type="number" id="ProxyLinkTtlMinutes" min="5" /></div>
-        <div class="sg-row"><label>用 302 跳转</label><input type="checkbox" id="ProxyUseRedirect" />
-            <div class="sg-hint">关掉则直接返回直链文本（200），便于 curl 调试；播放器请保持开启。</div>
-        </div>
+
+        <button type="button" class="sg-btn sg-save" data-save>保存</button>
     </div>
 
-    <div class="sg-section">
-        <h2>播放感知与每日维护</h2>
-        <div class="sg-row"><label>有人在看时不干活</label><input type="checkbox" id="PauseOnPlayback" />
-            <div class="sg-hint">检测到任意会话正在播放，所有 strm 任务自动让路（静默时段同理）。</div>
+    <!-- ══════════ 5. 服务端 ══════════ -->
+    <div class="sg-panel" id="sgPanel-server">
+
+        <div class="sg-sec">
+            <h3>局域网代理（302 跳转 / 签名直链）</h3>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="EnableLanProxy" /><span>启用局域网代理</span></label>
+                <div class="sg-hint">
+                    把播放请求变成 <code>http://内网地址:8096/StrmGuard/Proxy?p=..&amp;e=..&amp;k=..</code>，
+                    由插件现场读 strm 最新直链再 302 过去。好处：直链过期不用重扫；坏处：多一跳、需服务端能访问到直链。
+                </div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="ProxyBaseUrl">代理地址前缀</label>
+                <input type="text" id="ProxyBaseUrl" placeholder="http://192.168.0.111:6908" />
+                <div class="sg-hint">留空则用 Emby 服务配置里的本机地址；公网访问请填反代后的地址（Nginx/Caddy 需放行 /StrmGuard/Proxy）。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="ProxySecret">签名密钥</label>
+                <input type="password" id="ProxySecret" placeholder="留空自动生成 32 字节随机密钥" />
+                <div class="sg-hint">HMAC-SHA256。换密钥后所有已发链接立即失效，谨慎操作。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="ProxyLinkTtlMinutes">链接有效期（分钟）</label>
+                <input type="number" class="sg-num" id="ProxyLinkTtlMinutes" min="5" />
+                <div class="sg-hint">参考值 240。要能覆盖一次完整观影时长。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="ProxyUseRedirect" /><span>用 302 跳转</span></label>
+                <div class="sg-hint">关掉则直接返回直链文本（200），便于 curl 调试；播放器请保持开启。</div>
+            </div>
         </div>
-        <div class="sg-row"><label>启用每日维护任务</label><input type="checkbox" id="EnableMaintenance" />
-            <div class="sg-hint">每天 04:00 记录服务端体检报告并做一次内存回收。</div>
+
+        <div class="sg-sec">
+            <h3>Emby 服务端体检（连接数 / 数据库缓存 / 内存）</h3>
+            <div id="sgHealth" class="sg-status"></div>
+            <div class="sg-tblwrap">
+                <table class="sg-table">
+                    <thead><tr><th>参数</th><th>当前</th><th>建议</th><th>可自动应用</th><th>理由</th></tr></thead>
+                    <tbody id="sgHealthRows"></tbody>
+                </table>
+            </div>
+            <div id="sgHealthWarn" class="sg-status" style="color:#e0a37b"></div>
+            <div class="sg-toolbar" style="margin-top:12px">
+                <button type="button" class="sg-btn secondary" id="sgHealthBtn">读取体检结果</button>
+                <button type="button" class="sg-btn secondary" id="sgApplyBtn">应用安全项</button>
+                <button type="button" class="sg-btn secondary" id="sgVacuumBtn">下次启动整理数据库</button>
+                <button type="button" class="sg-btn secondary" id="sgGcBtn">立即回收内存</button>
+            </div>
+            <div class="sg-hint" style="margin-top:10px">
+                「应用安全项」只改不会中断播放的参数（连接数上限、DB 缓存、扫描延迟等），写完立即 SaveConfiguration；
+                不直接编辑 system.xml——Emby 运行时改文件会在关机时被内存配置覆盖。
+            </div>
         </div>
+
+        <div class="sg-sec">
+            <h3>运行状态</h3>
+            <div id="sgTotals" class="sg-status"></div>
+            <div class="sg-tblwrap">
+                <table class="sg-table">
+                    <thead><tr><th>域名</th><th>限额/分</th><th>请求</th><th>失败</th><th>熔断</th><th>冷静期(s)</th><th>最后错误</th></tr></thead>
+                    <tbody id="sgHosts"></tbody>
+                </table>
+            </div>
+            <div class="sg-toolbar" style="margin-top:14px">
+                <button type="button" class="sg-btn secondary" data-run="inventory">立即增量入库</button>
+                <button type="button" class="sg-btn secondary" data-run="probe">立即探测</button>
+                <button type="button" class="sg-btn secondary" data-run="scrape">立即刮削</button>
+                <button type="button" class="sg-btn secondary" data-run="subtitle">立即找字幕</button>
+                <button type="button" class="sg-btn secondary" data-run="mediainfo">导出/回填媒体信息</button>
+                <button type="button" class="sg-btn secondary" data-run="poster">补缺失海报</button>
+                <button type="button" class="sg-btn secondary" data-run="multiversion">多版本合并</button>
+                <button type="button" class="sg-btn secondary" data-reset="breakers">重置熔断器</button>
+                <button type="button" class="sg-btn secondary" data-reset="all">重置全部标记</button>
+            </div>
+        </div>
+
+        <button type="button" class="sg-btn sg-save" data-save>保存</button>
     </div>
 
-    <div class="sg-section">
-        <h2>Emby 服务端体检（连接数 / 数据库缓存 / 内存）</h2>
-        <div id="sgHealth" class="sg-status"></div>
-        <table class="sg-table" style="margin-top:8px">
-            <thead><tr><th>参数</th><th>当前</th><th>建议</th><th>是否可自动应用</th><th>理由</th></tr></thead>
-            <tbody id="sgHealthRows"></tbody>
-        </table>
-        <div id="sgHealthWarn" class="sg-status" style="color:#e0a37b"></div>
-        <div style="margin-top:12px">
-            <button class="sg-btn secondary" id="sgHealthBtn">读取体检结果</button>
-            <button class="sg-btn secondary" id="sgApplyBtn">应用安全项</button>
-            <button class="sg-btn secondary" id="sgVacuumBtn">安排下次启动整理数据库</button>
-            <button class="sg-btn secondary" id="sgGcBtn">立即回收内存</button>
-        </div>
-        <div class="sg-hint" style="margin-top:6px">
-            「应用安全项」只改不会中断播放的参数（连接数上限、DB 缓存、扫描延迟等），写完立即 SaveConfiguration；
-            不会直接编辑 system.xml——Emby 运行时改文件会在关机时被内存配置覆盖。
-        </div>
-    </div>
-
-    <div class="sg-section">
-        <h2>运行状态</h2>
-        <div id="sgTotals" class="sg-status"></div>
-        <table class="sg-table" style="margin-top:10px">
-            <thead><tr><th>域名</th><th>限额/分</th><th>请求</th><th>失败</th><th>熔断</th><th>冷静期(s)</th><th>最后错误</th></tr></thead>
-            <tbody id="sgHosts"></tbody>
-        </table>
-        <div style="margin-top:12px">
-            <button class="sg-btn secondary" data-run="inventory">立即增量入库</button>
-            <button class="sg-btn secondary" data-run="probe">立即探测</button>
-            <button class="sg-btn secondary" data-run="scrape">立即刮削</button>
-            <button class="sg-btn secondary" data-run="subtitle">立即找字幕</button>
-            <button class="sg-btn secondary" data-run="mediainfo">导出/回填媒体信息</button>
-            <button class="sg-btn secondary" data-run="poster">补缺失海报</button>
-            <button class="sg-btn secondary" data-run="multiversion">多版本合并</button>
-            <button class="sg-btn secondary" data-reset="breakers">重置熔断器</button>
-            <button class="sg-btn secondary" data-reset="all">重置全部标记</button>
-        </div>
-    </div>
-
-    <div id="sgAlive" style="color:#777;font-size:0.8em;margin-top:12px;">脚本尚未执行</div>
+    <div id="sgAlive" class="sg-hint" style="margin-top:18px">脚本尚未执行</div>
 </div>
 </div>
 </div>
-

@@ -219,8 +219,25 @@ define([], function () {
             };
         }
 
-        var saveBtn = $id('sgSave');
-        if (saveBtn) { saveBtn.onclick = save; }
+        // 每个功能分区底部都有一颗「保存」，统一绑到同一个 save()
+        Array.prototype.forEach.call($$('[data-save]'), function (btn) { btn.onclick = save; });
+
+        // 横向功能分区 Tab：点标题切换面板，不用重新进页面
+        function initTabs() {
+            var tabs = $$('.sg-tab');
+            Array.prototype.forEach.call(tabs, function (btn) {
+                btn.onclick = function () {
+                    var key = btn.getAttribute('data-tab');
+                    Array.prototype.forEach.call(tabs, function (other) {
+                        if (other === btn) { other.classList.add('active'); } else { other.classList.remove('active'); }
+                    });
+                    Array.prototype.forEach.call($$('.sg-panel'), function (panel) {
+                        if (panel.id === 'sgPanel-' + key) { panel.classList.add('active'); } else { panel.classList.remove('active'); }
+                    });
+                };
+            });
+        }
+
         var reloadBtn = $id('sgReload');
         if (reloadBtn) { reloadBtn.onclick = load; }
         var statusBtn = $id('sgStatusBtn');
@@ -359,6 +376,7 @@ define([], function () {
             btn.onclick = function () { reset(btn.getAttribute('data-reset')); };
         });
 
+        initTabs();
         load();
         setTimeout(refreshStatus, 800);
         setTimeout(loadHealth, 1200);
