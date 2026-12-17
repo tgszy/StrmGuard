@@ -1,17 +1,34 @@
 # STRM Guard — Emby Server 插件
 
 > 一个面向 **.strm 资源 / 网盘风控 / 入库 / 刮削 / 字幕 / 多版本 / 局域网代理 / 服务端调优** 的 Emby 插件。
-> 版本 0.1.3 ｜ 目标框架 netstandard2.0 ｜ 一套源码双目标编译
+> 版本 0.1.4 ｜ 目标框架 netstandard2.0 ｜ 一套源码双目标编译
 >
 > | 你的 Emby 版本 | 装哪个包 | 说明 |
 > |---|---|---|
-> | 4.10.1.0 / 4.10.2.0 / 4.10.3.0 | `StrmGuard-0.1.3-emby410.zip` | 按 4.10 SDK 编译，`OpenMediaSource` 带 `consumerId` 参数 |
-> | 4.9.x | `StrmGuard-0.1.3-emby49.zip` 或 emby410 包 | 两个包都能加载；4.10 包多一个未被调用的重载 |
-> | 4.8.x | `StrmGuard-0.1.3-emby49.zip` | 能加载，但服务端体检里的连接数项会自动跳过 |
+> | 4.10.1.0 / 4.10.2.0 / 4.10.3.0 | `StrmGuard-0.1.4-emby410.zip` | 按 4.10 SDK 编译，`OpenMediaSource` 带 `consumerId` 参数 |
+> | 4.9.x | `StrmGuard-0.1.4-emby49.zip` 或 emby410 包 | 两个包都能加载；4.10 包多一个未被调用的重载 |
+> | 4.8.x | `StrmGuard-0.1.4-emby49.zip` | 能加载，但服务端体检里的连接数项会自动跳过 |
 
 ---
 
 ## 更新记录
+
+### 0.1.4
+
+主题：**处理范围可控，库设置可批量改，多版本不再只能靠改名。**
+
+- **媒体库范围**（`LibraryScopeIds` + `GET /StrmGuard/Libraries` + `POST /StrmGuard/Libraries/Scope`）：
+  列出本机所有媒体库，可多选、全选、清空，勾选后入库/探测/旁车/刮削/补图/字幕/多版本只处理这些库；留空 = 全部库
+- **批量改媒体库设置**（`POST /StrmGuard/Libraries/Apply`）：多选库后一键开实时监控、一键开/移除 TMDb 抓取、
+  一键开「按元数据合并多版本」、一键设字幕下载语言与元数据语言。写回走 Emby 自己的 `CollectionFolder.UpdateLibraryOptions`
+- **多版本三模式**：`report`（默认，只出 CSV）/ `metadata`（用 Emby 原生 `EnableMultiVersionByMetadata` 按 tmdbid 归并，**不动文件名**）/
+  `rename`（真改名，只建议用在手动整理过的静态库）
+- **老版本兼容**：库相关的新 API 全部改反射调用，4.9.0.x 缺 `ItemId`、缺 `UpdateLibraryOptions` 时降级而不是整页报错
+- REST 从 9 条增至 12 条；配置新增 `LibraryScopeIds` / `MultiVersionMode`，`ConfigVersion=3`
+
+> 为什么加 `metadata` 模式：小雅全家桶、OneStrm、CD2+Symedia 这类工具是按**路径 + 大小/哈希**判断同步状态的。
+> 改名会被它当成"删了一个、多了一个"，直接从云端重拉一遍——库里出现重复条目、网盘多一次流量。
+> 详见 `docs/v0.1.4-媒体库范围与批量设置.md`。
 
 ### 0.1.3
 
@@ -29,7 +46,7 @@
 - 定时任务 8 个不变，REST 从 7 条增至 9 条
 
 > **注意**：NuGet 上 4.10 只发布到 `4.10.0.24-beta2`，没有 4.10.1/2/3 的 SDK 包，
-> 所以 `emby410` 包是按 `4.10.0.24-beta2` 编译的（详见 `docs/v0.1.3-局域网代理与多源刮削.md`）。
+> 所以 `emby410` 包是按 `4.10.0.24-beta2` 编译的（详见 `docs/v0.1.4-局域网代理与多源刮削.md`）。
 
 ### 0.1.2
 
@@ -75,13 +92,15 @@
 | **媒体信息旁车** | `EnableMediaInfoCache` | 开 | 把码流写成 `同名-mediainfo.xml`，重建库时直接回填（**零网络请求**） | 旁车 xml，解决 strm 起播 10~30 秒、无播放记录 |
 | TMDB 刮削 | `EnableScrape` | 关 | 文件名解析 → TMDB（中文优先）→ 写 NFO + 海报/背景 | `<名>.nfo`、`poster.jpg`、`fanart.jpg` |
 | **缺失海报补充** | `EnablePosterFill` | 关 | 只给没封面的电影补 poster/fanart，写入 Emby 图像表 | `poster.jpg`、`fanart.jpg` |
-| **多版本合并** | `EnableMultiVersion` | 关 | 按 Emby 硬规则把同片多版本重命名为 `目录名 - 标签.strm` | 播放页只显示 1 个条目、多版本切换 |
+| **多版本合并** | `EnableMultiVersion` + `MultiVersionMode` | 关 / `report` | 三种模式：只出报告、按元数据合并（不动文件名）、按硬规则改名 | CSV 报告 / 客户端多版本切换 |
 | 字幕落地 | `EnableSubtitle` | 关 | OpenSubtitles 搜索下载，GBK→UTF-8 | `<名>.zh-cn.srt` 等外挂字幕 |
 | 播放源接管 | `EnableSourceOverride` | 关（beta） | 把 strm 目标直接当 HTTP 媒体源交给播放器 | 见 §9 风险说明 |
 | **服务端体检** | `EnableMaintenance` | 开 | 检查连接数/DB 缓存/内存，一键应用安全值，可强回收内存 | 体检报告 + Emby 配置调优 |
 | **多源刮削聚合** | `EnableDouban` / `EnableOmdb` / `EnableFanart` | 关 | TMDB 打底，豆瓣补中文评分与简介，OMDb 补 IMDb 评分与分级，Fanart.tv 补 clearlogo | NFO 里多源 `<ratings>` + `clearlogo.png` |
 | **局域网代理** | `EnableLanProxy` | 关 | 播放路径换成插件的签名地址，播放瞬间重读 strm 再 302 | 直链过期不用重扫库 |
 | 网盘闸门 | 恒开 | 开 | 所有外发请求统一走限速 + 并发 + 熔断 | `/StrmGuard/Status` 可查 |
+| **媒体库范围** | `LibraryScopeIds` | 空（= 全部库） | 勾选库范围，所有任务只处理范围内的文件 | 配置页可多选/全选/清空并应用 |
+| **批量改库设置** | 走接口，不占开关 | — | 多选库后一键开实时监控 / TMDb / 原生多版本合并 / 字幕语言 | 写回 `LibraryOptions` |
 
 八个定时任务的 Key 与周期（Emby 后台任务里能看到，分类名 `STRM Guard`）：
 
@@ -108,7 +127,7 @@ System.Text.Encoding.CodePages.dll   ← GBK/GB18030 字幕转码用，缺了中
 build-info.txt                       ← 记录自己是 emby49 还是 emby410、用的哪个 SDK、编译时间
 ```
 
-**先确定装哪个包**：Emby 4.10.1/2/3 → `StrmGuard-0.1.3-emby410`；4.9 及以下 → `StrmGuard-0.1.3-emby49`。
+**先确定装哪个包**：Emby 4.10.1/2/3 → `StrmGuard-0.1.4-emby410`；4.9 及以下 → `StrmGuard-0.1.4-emby49`。
 
 ### 3.1 Windows（Emby Server 官方安装版）
 
@@ -118,7 +137,7 @@ Stop-Service -Name EmbyServer -ErrorAction SilentlyContinue
 
 # 2) 复制 dll 到插件目录（按自己的 Emby 版本选目录）
 $dst  = Join-Path $env:APPDATA 'Emby-Server\programdata\plugins'
-$pkg  = '.\dist\StrmGuard-0.1.3-emby410'    # 4.9 及以下改成 -emby49
+$pkg  = '.\dist\StrmGuard-0.1.4-emby410'    # 4.9 及以下改成 -emby49
 Copy-Item "$pkg\*.dll" $dst -Force
 
 # 3) 起服务
@@ -129,7 +148,7 @@ Get-ChildItem $dst -Filter 'StrmGuard*'    # 确认落地
 ### 3.2 Docker（linuxserver/emby 或官方镜像）
 
 ```bash
-pkg=dist/StrmGuard-0.1.3-emby410          # 4.9 及以下改成 -emby49
+pkg=dist/StrmGuard-0.1.4-emby410          # 4.9 及以下改成 -emby49
 docker cp $pkg/StrmGuard.dll emby:/config/plugins/
 docker cp $pkg/System.Text.Encoding.CodePages.dll emby:/config/plugins/
 docker restart emby
@@ -300,7 +319,7 @@ OpenSubtitles 需要账号（`用户名` + `密码`）+ API Key。填完跑 `Str
 | `PauseOnPlayback` | 开 | 任意会话 `NowPlayingItem != null` 时，所有 strm 任务自动让路 |
 | `EnableMaintenance` | 开 | 每天 04:00 出体检报告（`server-health-yyyyMMdd.txt`）并做一次完整 GC |
 
-### 5.12 多源刮削（0.1.3）
+### 5.12 多源刮削（0.1.4）
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
@@ -316,7 +335,7 @@ OpenSubtitles 需要账号（`用户名` + `密码`）+ API Key。填完跑 `Str
 
 聚合规则是**「TMDB 骨架 + 其它源只补不改」**，字段优先级写死在 `MetadataAggregator`：标题/简介/演职员/时长取 TMDB，`mpaa` 与 IMDb 评分取 OMDb，中文评分与中文简介兜底取豆瓣，logo 只有 Fanart.tv 有。主评分顺序 **豆瓣 > IMDb > TMDB**，其余来源一起写进 NFO 的 `<ratings>` 块（Emby/Kodi 都认）。
 
-### 5.13 局域网代理（0.1.3）
+### 5.13 局域网代理（0.1.4）
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
@@ -328,10 +347,38 @@ OpenSubtitles 需要账号（`用户名` + `密码`）+ API Key。填完跑 `Str
 
 **它解决什么**：网盘直链（尤其 115/夸克）几小时就过期，Emby 库里存的是旧的 strm 内容快照 → 直接播老直链必然 404。走代理后，每次播放都由插件现场读 strm 拿最新直链，**不用重扫库、不用等刮削任务**。
 
-**它不做什么**：网关只回 302，**不搬流量**，播放器仍然直连网盘；想要真正中转（隐藏 IP / 统一走公网）请在前面加 Nginx/Caddy，配置片段见 `docs/v0.1.3-局域网代理与多源刮削.md`。签名绑定「路径 + 过期时间」，**不能拿它代理任意 URL**，不是开放代理。
+**它不做什么**：网关只回 302，**不搬流量**，播放器仍然直连网盘；想要真正中转（隐藏 IP / 统一走公网）请在前面加 Nginx/Caddy，配置片段见 `docs/v0.1.4-局域网代理与多源刮削.md`。签名绑定「路径 + 过期时间」，**不能拿它代理任意 URL**，不是开放代理。
 
 ---
 
+### 5.14 媒体库范围（0.1.4）
+
+配置页「媒体库范围」会把本机所有库列出来（库名 / 类型 / 路径 / 当前实时监控 / TMDb / 原生多版本）。
+勾选的库 ID 存进 `LibraryScopeIds`（分号分隔），**留空 = 全部库**。
+
+- 生效范围：入库、探测、旁车、刮削、补图、字幕、多版本
+- 全选 + 保存 = 清空范围（等价「全部库」，以后新建的库也自动纳入）
+- 改完不用重启，点「应用范围」立刻生效；建议随后跑一次「立即增量入库」
+
+接口：`GET /StrmGuard/Libraries`、`POST /StrmGuard/Libraries/Scope`。
+
+> 范围过滤是**路径前缀匹配**。如果两个库互相嵌套（`/media` 和 `/media/movie`），勾子库也会带动父库下的文件。
+
+### 5.15 批量改媒体库设置（0.1.4）
+
+勾选库之后，用三态下拉（不改 / 开 / 关）决定要动哪几项，点「一键应用」：
+
+| 项 | 写入字段 | 建议 |
+|---|---|---|
+| 实时监控 | `EnableRealtimeMonitor` | strm 由小雅/CD2 实时生成 → 开；生成频率极高 → 关，只靠增量入库 |
+| TMDb 元数据/图片 | `TypeOptions[Movie/Series]` 的 `MetadataFetchers` / `ImageFetchers` | 用插件刮削 → 选「移除」；交给 Emby → 「抓（放首位）」 |
+| 原生按元数据合并多版本 | `EnableMultiVersionByMetadata` | **同步型库必开**：同 tmdbid 合成一个条目，文件名不动 |
+| 保存本地元数据 | `SaveLocalMetadata` | 目录只读或插件已写 NFO → 关 |
+| 字幕下载语言 | `SubtitleDownloadLanguages` | `chi,eng`（`zh-cn` 会自动归一成 `chi`） |
+| 元数据语言 | `PreferredMetadataLanguage` | `zh-CN` |
+
+写回走 `CollectionFolder.UpdateLibraryOptions(LibraryOptions)`，不直接改 `options.xml`；
+改了实时监控会顺手排一次增量入库。接口：`POST /StrmGuard/Libraries/Apply`。
 ## 6. 网盘闸门怎么工作
 
 所有外发请求（探活、探测、刮削、字幕）都必须经过 `CloudDriveGovernor`，它有三道保险 + 一个熔断器：
@@ -384,7 +431,19 @@ curl -s -X POST "$BASE/StrmGuard/Server/Apply?api_key=$TOKEN" \
 # 立即回收一次内存（返回 before/after/freed MB）
 curl -s -X POST "$BASE/StrmGuard/Maintenance?api_key=$TOKEN"
 
-# 0.1.3 为某个 strm 生成局域网代理地址（有效期 ProxyLinkTtlMinutes）
+# 0.1.4 列出所有媒体库 + 当前关键设置
+curl -s "$BASE/StrmGuard/Libraries?api_key=$TOKEN" | jq '.libraries[] | {name,realtime,tmdb,multiVersionByMetadata}'
+
+# 0.1.4 保存媒体库范围（传空字符串 = 全部库）
+curl -s -X POST "$BASE/StrmGuard/Libraries/Scope?api_key=$TOKEN" \
+     -H 'Content-Type: application/json' -d '{"Ids":"12;13"}'
+
+# 0.1.4 批量改库设置（只改传了的项；没传的保持原样）
+curl -s -X POST "$BASE/StrmGuard/Libraries/Apply?api_key=$TOKEN" \
+     -H 'Content-Type: application/json' \
+     -d '{"Ids":"12;13","RealtimeMonitor":true,"MultiVersionByMetadata":true,"SubtitleLanguages":"chi,eng"}'
+
+# 0.1.4 为某个 strm 生成局域网代理地址（有效期 ProxyLinkTtlMinutes）
 curl -s -X POST "$BASE/StrmGuard/Proxy/Link?api_key=$TOKEN" \
      -H 'Content-Type: application/json' \
      -d '{"Path":"D:\\strm\\电影\\2012 (2009)\\2012 (2009).strm"}' | jq -r .url
@@ -400,7 +459,7 @@ curl -sI "$BASE/StrmGuard/Proxy?p=...&e=...&k=..."
 curl -s "$BASE/StrmGuard/Proxy?p=...&e=...&k=..."
 ```
 
-`/StrmGuard/Run` 的 `Task` 取值（0.1.3 全量）：
+`/StrmGuard/Run` 的 `Task` 取值（0.1.4 全量）：
 `inventory` / `probe` / `mediainfo` / `scrape` / `poster` / `subtitle` / `multiversion` / `maintenance`。
 
 如果这组路由在你的 Emby 版本上没注册（少见，见 §9），用 Emby 原生接口触发同一个任务：
@@ -483,17 +542,17 @@ StrmGuard/
 │  └─ MultiVersionPlanner.cs 0.1.2 多版本分组 / 标签抽取 / 安全改名
 ├─ Tuning/
 │  ├─ ServerTuner.cs         0.1.2 服务端体检 / 安全项应用 / GC
-│  └─ ServerConfigCompat.cs  0.1.3 4.9/4.10 配置项改名兼容（反射）
+│  └─ ServerConfigCompat.cs  0.1.4 4.9/4.10 配置项改名兼容（反射）
 ├─ Tasks/                    8 个定时任务
 ├─ Scrape/                   NameParser / TmdbClient / DoubanClient / OmdbClient /
 │                            FanartClient / MetadataAggregator / NfoWriter / ArtworkDownloader
-├─ Proxy/                    0.1.3 ProxyLink（HMAC 签名 URL）
+├─ Proxy/                    0.1.4 ProxyLink（HMAC 签名 URL）
 ├─ Subtitles/                OpenSubtitlesClient / SubtitleText
-├─ Providers/                StrmMediaSourceProvider（beta，0.1.3 起支持代理地址）
+├─ Providers/                StrmMediaSourceProvider（beta，0.1.4 起支持代理地址）
 ├─ Api/                      StrmGuardService（9 条 REST 路由）
 └─ Configuration/            configurationpage.html（内嵌）
 ```
 
 更细的实现说明看 `docs/架构与实现.md`，机制对照看 `docs/v0.1.2-机制对照.md`，
-4.10 兼容 / 局域网代理 / 多源刮削看 `docs/v0.1.3-局域网代理与多源刮削.md`，
+4.10 兼容 / 局域网代理 / 多源刮削看 `docs/v0.1.4-局域网代理与多源刮削.md`，
 连接数与内存调优看 `docs/Emby-服务端调优清单.md`，调参与排障看 `docs/运维与调参.md`。

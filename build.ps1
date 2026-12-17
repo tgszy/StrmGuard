@@ -41,7 +41,7 @@ if (-not (Test-Path -LiteralPath $proj)) {
 }
 
 $version = (Select-Xml -LiteralPath $proj -XPath '//Version' | Select-Object -First 1).Node.InnerText
-if (-not $version) { $version = '0.1.3' }
+if (-not $version) { $version = '0.1.4' }
 
 $flavors = @()
 if ($Targets -eq 'both' -or $Targets -eq '49') {

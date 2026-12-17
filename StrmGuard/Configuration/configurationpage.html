@@ -130,15 +130,72 @@
     </div>
 
     <div class="sg-section">
+        <h2>媒体库范围（不勾 = 全部库）</h2>
+        <div class="sg-hint">
+            入库 / 探测 / 刮削 / 字幕 / 补图 / 多版本 都只处理这里勾选的库。范围随插件配置一起保存，
+            点「应用范围」立即生效，不用重启。改完之后建议跑一次「立即增量入库」。
+        </div>
+        <table class="sg-table" style="margin-top:8px">
+            <thead><tr><th style="width:36px"></th><th>库名</th><th>类型</th><th>路径</th><th>实时监控</th><th>TMDb</th><th>原生多版本</th></tr></thead>
+            <tbody id="sgLibRows"><tr><td colspan="7">读取中…</td></tr></tbody>
+        </table>
+        <div id="sgLibHint" class="sg-status"></div>
+        <div style="margin-top:10px">
+            <button class="sg-btn secondary" id="sgLibAll">全选</button>
+            <button class="sg-btn secondary" id="sgLibNone">清空（=全部库）</button>
+            <button class="sg-btn secondary" id="sgLibReload">重新读取</button>
+            <button class="sg-btn" id="sgLibSave">应用范围</button>
+        </div>
+    </div>
+
+    <div class="sg-section">
+        <h2>批量改媒体库设置（作用到上面勾选的库）</h2>
+        <div class="sg-hint">
+            只勾你要改的那几项，没勾的保持原样。写回走 Emby 自己的 <code>UpdateLibraryOptions</code>，
+            不直接改 options.xml。改完可以顺手跑一次「立即增量入库」让新设置生效。
+        </div>
+        <div class="sg-row"><label>实时监控</label><select id="sgLibRealtime" class="sg-tri"><option value="">不改</option><option value="true">开</option><option value="false">关</option></select>
+            <div class="sg-hint">strm 库建议开：小雅/CD2 生成新文件后 Emby 能立刻感知。关掉则只靠插件的增量入库上报。</div>
+        </div>
+        <div class="sg-row"><label>TMDb 元数据/图片</label><select id="sgLibTmdb" class="sg-tri"><option value="">不改</option><option value="true">抓（放首位）</option><option value="false">移除</option></select>
+            <div class="sg-hint">把 <code>TheMovieDb</code> 放到 Movie/Series 的抓取器首位。若你用插件自己刮削写 NFO，建议**不要**开，避免 Emby 再刮一遍。</div>
+        </div>
+        <div class="sg-row"><label>原生按元数据合并多版本</label><select id="sgLibMultiVersion" class="sg-tri"><option value="">不改</option><option value="true">开</option><option value="false">关</option></select>
+            <div class="sg-hint">打开 <code>EnableMultiVersionByMetadata</code>：同一部片（同 tmdbid）的多个 strm 会在客户端合成一个条目，**不需要改文件名**。小雅这类同步库请用这个，不要用改名。</div>
+        </div>
+        <div class="sg-row"><label>保存本地元数据</label><select id="sgLibSaveLocal" class="sg-tri"><option value="">不改</option><option value="true">开</option><option value="false">关</option></select>
+            <div class="sg-hint">让 Emby 把刮削结果写回媒体目录（.nfo/图片）。插件已经会写 NFO 时可以关掉。</div>
+        </div>
+        <div class="sg-row"><label>字幕下载语言</label><input type="text" id="sgLibSubLangs" placeholder="chi,eng" />
+            <div class="sg-hint">支持填 <code>zh-cn</code> / <code>chi</code> / <code>eng</code>，内部归一成 Emby 用的三字母码。留空 = 不改。</div>
+        </div>
+        <div class="sg-row"><label>元数据语言</label><input type="text" id="sgLibMetaLang" placeholder="zh-CN" />
+            <div class="sg-hint">库级首选元数据语言，常用 <code>zh-CN</code> / <code>zh-SG</code> / <code>en</code>。留空 = 不改。</div>
+        </div>
+        <div style="margin-top:10px">
+            <button class="sg-btn" id="sgLibApply">一键应用</button>
+        </div>
+    </div>
+
+    <div class="sg-section">
         <h2>多版本合并</h2>
         <div class="sg-row"><label>启用多版本合并</label><input type="checkbox" id="EnableMultiVersion" />
-            <div class="sg-hint">只做重命名，不动文件内容。命名规则：<code>文件夹名 - 版本描述.strm</code>，例如 <code>流浪地球2 - 2160p REMUX.strm</code>。同一目录下 2~8 个版本才会合并。</div>
+            <div class="sg-hint">单独开这个开关不会改任何文件，具体动作由下面的「处理模式」决定。</div>
         </div>
-        <div class="sg-row"><label>演练模式（只出 CSV 不改名）</label><input type="checkbox" id="MultiVersionDryRun" />
-            <div class="sg-hint">强烈建议先演练一轮，检查 <code>multiversion-*.csv</code> 再关闭。</div>
+        <div class="sg-row"><label>处理模式</label>
+            <select id="MultiVersionMode">
+                <option value="report">只出报告（默认，绝对不改文件）</option>
+                <option value="metadata">用 Emby 原生按元数据合并（不改文件名）</option>
+                <option value="rename">按规则重命名 strm（会破坏同步工具识别）</option>
+            </select>
+            <div class="sg-hint">
+                <b>report</b>：生成 <code>multiversion-*.csv</code>，只告诉你哪几组可以合并。<br />
+                <b>metadata</b>：给勾选的库打开「按元数据合并」，靠 tmdbid 归并，文件名一个都不动——小雅/CD2 这类按路径或哈希同步的库必须用这个。<br />
+                <b>rename</b>：改成 <code>文件夹名 - 版本描述.strm</code>。同步工具会认为「旧文件被删、多了一个新文件」，可能触发重复下载，只在手动整理过的静态库上用。
+            </div>
         </div>
         <div class="sg-row"><label>同步重命名旁车文件</label><input type="checkbox" id="MultiVersionRenameCompanions" />
-            <div class="sg-hint">把同名 .nfo / .srt / .jpg / -mediainfo.xml 一起改名，避免刮削信息孤立。</div>
+            <div class="sg-hint">仅在 rename 模式下有意义：把同名 .nfo / .srt / .jpg / -mediainfo.json 一起改名。</div>
         </div>
     </div>
 
@@ -265,7 +322,7 @@
         var textFields = ['StrmRoots', 'ExcludeFolders', 'StrictHosts', 'TmdbApiKey', 'TmdbLanguage',
             'TmdbFallbackLanguage', 'PosterSize', 'BackdropSize', 'OpenSubtitlesApiKey',
             'OpenSubtitlesUsername', 'OpenSubtitlesPassword', 'SubtitleLanguages',
-            'OmdbApiKey', 'FanartApiKey', 'ProxyBaseUrl', 'ProxySecret'];
+            'OmdbApiKey', 'FanartApiKey', 'ProxyBaseUrl', 'ProxySecret', 'MultiVersionMode'];
 
         function setStatus(text) {
             document.getElementById('sgStatus').textContent = text || '';
@@ -422,6 +479,119 @@
         document.getElementById('sgReload').onclick = load;
         document.getElementById('sgStatusBtn').onclick = refreshStatus;
 
+        // ─────── 媒体库范围 / 批量媒体库设置 ───────
+        var sgLibraries = [];
+
+        function libHint(text) {
+            var el = document.getElementById('sgLibHint');
+            if (el) { el.textContent = text || ''; }
+        }
+
+        function renderLibraries(scope, mode) {
+            var tbody = document.getElementById('sgLibRows');
+            tbody.innerHTML = '';
+            if (!sgLibraries.length) {
+                tbody.innerHTML = '<tr><td colspan="7">没有读到媒体库</td></tr>';
+                return;
+            }
+            var set = {};
+            (scope || []).forEach(function (s) { set[s] = true; });
+            sgLibraries.forEach(function (lib) {
+                var tr = document.createElement('tr');
+                var checked = (mode === 'all') ? true : !!set[lib.id];
+                tr.innerHTML = '<td><input type="checkbox" class="sg-lib" data-id="' + (lib.id || '') + '"' +
+                    (checked ? ' checked' : '') + (lib.writable ? '' : ' disabled') + ' /></td>' +
+                    '<td>' + (lib.name || '') + '</td>' +
+                    '<td>' + (lib.type || '-') + '</td>' +
+                    '<td style="max-width:420px;word-break:break-all">' + (lib.paths || []).join('<br/>') + '</td>' +
+                    '<td>' + (lib.realtime ? '开' : '关') + '</td>' +
+                    '<td>' + (lib.tmdb ? '开' : '关') + '</td>' +
+                    '<td>' + (lib.multiVersionByMetadata ? '开' : '关') + '</td>';
+                tbody.appendChild(tr);
+            });
+        }
+
+        function loadLibraries() {
+            document.getElementById('sgLibRows').innerHTML = '<tr><td colspan="7">读取中…</td></tr>';
+            ApiClient.getJSON(ApiClient.getUrl('StrmGuard/Libraries')).then(function (d) {
+                sgLibraries = d.libraries || [];
+                renderLibraries(d.scope || [], d.scopeMode);
+                var writable = sgLibraries.filter(function (l) { return l.writable; }).length;
+                libHint((d.scopeMode === 'all' ? '当前：全部媒体库（未设范围）' : '当前：已选 ' + (d.scope || []).length + ' 个库') +
+                    '｜可写库 ' + writable + '/' + sgLibraries.length +
+                    (writable < sgLibraries.length ? '（灰掉的库在当前 Emby 上不支持批量写入）' : ''));
+            }, function () {
+                document.getElementById('sgLibRows').innerHTML = '<tr><td colspan="7">读取失败（需要管理员登录）</td></tr>';
+            });
+        }
+
+        function selectedLibraryIds() {
+            var ids = [];
+            Array.prototype.forEach.call(document.querySelectorAll('.sg-lib'), function (el) {
+                if (el.checked && !el.disabled && el.getAttribute('data-id')) { ids.push(el.getAttribute('data-id')); }
+            });
+            return ids;
+        }
+
+        function applyScope() {
+            var ids = selectedLibraryIds();
+            var total = document.querySelectorAll('.sg-lib').length;
+            // 全选 = 留空（等价于「全部库」，以后新增的库也自动纳入）
+            var payload = (total > 0 && ids.length === total) ? '' : ids.join(';');
+            libHint('保存范围…');
+            serverPost('StrmGuard/Libraries/Scope', { Ids: payload }).then(function (r) {
+                var d = typeof r === 'string' ? JSON.parse(r) : r;
+                libHint((d && d.message) || '已保存');
+                loadLibraries();
+            }, function () {
+                libHint('保存失败');
+            });
+        }
+
+        function triValue(id) {
+            var el = document.getElementById(id);
+            if (!el || el.value === '') { return null; }
+            return el.value === 'true';
+        }
+
+        function applyLibraryOptions() {
+            var ids = selectedLibraryIds();
+            var body = {
+                Ids: ids.join(';'),
+                RealtimeMonitor: triValue('sgLibRealtime'),
+                EnableTmdb: triValue('sgLibTmdb'),
+                MultiVersionByMetadata: triValue('sgLibMultiVersion'),
+                SaveLocalMetadata: triValue('sgLibSaveLocal'),
+                SubtitleLanguages: document.getElementById('sgLibSubLangs').value,
+                PreferredMetadataLanguage: document.getElementById('sgLibMetaLang').value
+            };
+
+            libHint('写入媒体库设置…');
+            serverPost('StrmGuard/Libraries/Apply', body).then(function (r) {
+                var d = typeof r === 'string' ? JSON.parse(r) : r;
+                var lines = [];
+                if (d && d.message) { lines.push(d.message); }
+                if (d && d.changed && d.changed.length) { lines.push(d.changed.join('；')); }
+                if (d && d.errors && d.errors.length) { lines.push('失败：' + d.errors.join('；')); }
+                libHint(lines.join(' ｜ '));
+                loadLibraries();
+            }, function () {
+                libHint('写入失败（查看 Emby 日志）');
+            });
+        }
+
+        document.getElementById('sgLibReload').onclick = loadLibraries;
+        document.getElementById('sgLibSave').onclick = applyScope;
+        document.getElementById('sgLibApply').onclick = applyLibraryOptions;
+        document.getElementById('sgLibAll').onclick = function () {
+            Array.prototype.forEach.call(document.querySelectorAll('.sg-lib'), function (el) {
+                if (!el.disabled) { el.checked = true; }
+            });
+        };
+        document.getElementById('sgLibNone').onclick = function () {
+            Array.prototype.forEach.call(document.querySelectorAll('.sg-lib'), function (el) { el.checked = false; });
+        };
+
         Array.prototype.forEach.call(document.querySelectorAll('[data-run]'), function (btn) {
             btn.onclick = function () { runTask(btn.getAttribute('data-run')); };
         });
@@ -432,6 +602,7 @@
         load();
         setTimeout(refreshStatus, 800);
         setTimeout(loadHealth, 1200);
+        setTimeout(loadLibraries, 1400);
     })();
 </script>
 </body>

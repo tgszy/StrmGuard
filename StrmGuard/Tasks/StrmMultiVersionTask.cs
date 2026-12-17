@@ -108,13 +108,49 @@ namespace StrmGuard.Tasks
                 return;
             }
 
-            if (cfg.MultiVersionDryRun)
+            // ── 模式判定：report（默认）/ metadata（原生按元数据合并）/ rename（真改名）
+            var mode = string.IsNullOrWhiteSpace(cfg.MultiVersionMode) ? "report" : cfg.MultiVersionMode.Trim().ToLowerInvariant();
+            if (mode == "report" && !cfg.MultiVersionDryRun)
             {
-                var report = WriteReport(runtime.DataFolder, plans);
-                _logger.Info("STRM Guard: 干跑模式，已生成报告 {0}；确认无误后到配置页关掉「仅生成报告」", report);
+                // 老配置升级上来：MultiVersionDryRun=false 表示以前就想改名
+                mode = "rename";
+            }
+
+            if (mode == "metadata")
+            {
+                var errors = new List<string>();
+                var changes = StrmGuard.Tuning.LibraryOptionsService.Apply(
+                    _libraryManager,
+                    StrmGuard.Core.LibraryScope.ParseIds(cfg),
+                    new StrmGuard.Tuning.LibraryPatch { MultiVersionByMetadata = true },
+                    errors);
+
+                foreach (var change in changes)
+                {
+                    _logger.Info("STRM Guard: 已开启按元数据合并多版本 - {0}", change);
+                }
+
+                foreach (var error in errors)
+                {
+                    _logger.Warn("STRM Guard: 开多版本合并失败 - {0}", error);
+                }
+
+                _logger.Info("STRM Guard: 多版本模式=metadata，未改动任何文件；候选 {0} 组（报告仍会生成）", actionable.Count);
+                WriteReport(runtime.DataFolder, plans);
                 progress.Report(100);
                 return;
             }
+
+            if (mode != "rename")
+            {
+                var report = WriteReport(runtime.DataFolder, plans);
+                _logger.Info("STRM Guard: 多版本模式=report，只出报告 {0}；文件一个都没改", report);
+                progress.Report(100);
+                return;
+            }
+
+            _logger.Warn("STRM Guard: 多版本模式=rename —— 会重命名 strm。若这些库由小雅/CD2 等工具按路径或哈希同步，" +
+                         "改名会被视为「删一个 + 新增一个」，可能触发重复下载。建议改用 metadata 模式。");
 
             var changed = 0;
             var done = 0;

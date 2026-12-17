@@ -8,7 +8,14 @@ namespace StrmGuard
     /// </summary>
     public class PluginConfiguration : BasePluginConfiguration
     {
-        public int ConfigVersion = 2;
+        public int ConfigVersion = 3;
+
+        // ───────────── 媒体库范围（v0.4）─────────────
+        /// <summary>
+        /// 勾选的媒体库 ItemId，多个用英文分号分隔。**留空 = 全部库**（老行为）。
+        /// 入库/探测/刮削/字幕/补图/多版本都只处理这些库内的文件。
+        /// </summary>
+        public string LibraryScopeIds = "";
 
         // ───────────── 总开关 ─────────────
         public bool EnableInventory = true;      // 增量入库 + 失效检测
@@ -70,7 +77,13 @@ namespace StrmGuard
         public bool MediaInfoRestoreBeforeProbe = true;
 
         // ───────────── 多版本合并 ─────────────
-        /// <summary>true = 只生成 CSV 报告，不改名（默认，安全）。</summary>
+        /// <summary>
+        /// report  = 只出 CSV 报告（默认，绝对不改文件）
+        /// metadata= 给库开「按元数据合并多版本」，靠 tmdbid 归并，**不动文件名**（推荐给小雅/同步型库）
+        /// rename  = 按 Emby 命名规则重命名 strm（会破坏按哈希/路径同步的工具，慎用）
+        /// </summary>
+        public string MultiVersionMode = "report";
+        /// <summary>旧字段，保留兼容：mode=rename 时才参考它。</summary>
         public bool MultiVersionDryRun = true;
         /// <summary>改名时一并改 nfo/字幕/图片/旁车文件名。</summary>
         public bool MultiVersionRenameCompanions = true;
