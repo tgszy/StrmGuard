@@ -1,4 +1,6 @@
 // STRM Guard 配置页控制器（Emby 4.9 / 4.10 通用写法）
+// 6 个页签：home（StrmGuard）/ probe（媒体信息探测）/ scrape（刮削源管理）/
+//          library（媒体库设置）/ health（服务端体检）/ lab（实验性功能）
 // 关键点：
 //   1) 不要自己 require baseView。Emby 的 viewmanager 有个 addMethodsToPluginControllerFactory()，
 //      当控制器原型上缺少 onResume / onPause 时，它会自动用 baseview 把工厂包一层，
@@ -53,16 +55,16 @@ define([], function () {
             'EnableMediaInfoCache', 'MediaInfoRestoreBeforeProbe', 'EnableMultiVersion', 'MultiVersionDryRun',
             'MultiVersionRenameCompanions', 'EnablePosterFill', 'PauseOnPlayback', 'EnableMaintenance',
             'EnableDouban', 'DoubanFetchDetail', 'EnableOmdb', 'EnableFanart', 'PreferFanartBackdrop',
-            'WriteClearlogo', 'EnableLanProxy', 'ProxyUseRedirect'];
+            'WriteClearlogo', 'OutboundProxyEnabled', 'ScrapeSkipLocalNfo'];
         var numberFields = ['InventoryBatchSize', 'InventoryBatchDelayMs', 'PerHostRequestsPerMinute',
             'StrictHostRequestsPerMinute', 'PerHostConcurrency', 'RequestTimeoutMs', 'BreakerFailureThreshold',
             'BreakerCooldownSeconds', 'QuietHoursStartHour', 'QuietHoursEndHour', 'ProbePerMinute',
-            'ProbeMaxPerRun', 'ProbeTimeoutSeconds', 'ProbeRetryHours', 'ScrapePerMinute', 'SubtitlePerMinute', 'MediaInfoCachePerRun', 'PosterFillPerRun',
-            'DoubanPerMinute', 'ProxyLinkTtlMinutes'];
+            'ProbeMaxPerRun', 'ProbeTimeoutSeconds', 'ProbeRetryHours', 'ScrapePerMinute', 'ScrapeMaxPerRun', 'SubtitlePerMinute', 'MediaInfoCachePerRun', 'PosterFillPerRun',
+            'DoubanPerMinute'];
         var textFields = ['StrmRoots', 'ExcludeFolders', 'StrictHosts', 'TmdbApiKey', 'TmdbLanguage',
             'TmdbFallbackLanguage', 'PosterSize', 'BackdropSize', 'OpenSubtitlesApiKey',
             'OpenSubtitlesUsername', 'OpenSubtitlesPassword', 'SubtitleLanguages',
-            'OmdbApiKey', 'FanartApiKey', 'ProxyBaseUrl', 'ProxySecret', 'MultiVersionMode', 'ProbeToolPath'];
+            'OmdbApiKey', 'FanartApiKey', 'TmdbApiBase', 'TmdbImageBase', 'OutboundProxyUrl', 'OutboundProxyMode', 'OutboundProxyHosts', 'MultiVersionMode', 'ProbeToolPath'];
 
         function setStatus(text) {
             var node = $id('sgStatus');
@@ -109,11 +111,14 @@ define([], function () {
                 ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
                     Dashboard.processPluginConfigurationUpdateResult(result);
                     setStatus('已保存（部分改动需重启 Emby 生效）');
+                    loadLibraries();
                 }, function () {
                     setStatus('保存失败');
                 });
             });
         }
+
+        // ─────────────── 服务端体检 + 运行状态 ───────────────
 
         function refreshStatus() {
             var url = ApiClient.getUrl('StrmGuard/Status');
@@ -133,8 +138,8 @@ define([], function () {
                 (data.hosts || []).forEach(function (h) {
                     var tr = document.createElement('tr');
                     tr.innerHTML = '<td>' + h.Host + '</td><td>' + h.LimitPerMinute + '</td><td>' + h.Requests +
-                        '</td><td>' + h.Failures + '</td><td>' + h.BreakerTrips + '</td><td>' +
-                        h.CooldownRemainingSeconds + '</td><td>' + (h.LastError || '') + '</td>';
+                        '</td><td>' + (h.Proxied || 0) + '</td><td>' + h.Failures + '</td><td>' + h.BreakerTrips +
+                        '</td><td>' + h.CooldownRemainingSeconds + '</td><td>' + (h.LastError || '') + '</td>';
                     tbody.appendChild(tr);
                 });
             }, function () {
@@ -244,10 +249,14 @@ define([], function () {
         // 改成 document 级事件委托 + 每次查询都重新定位页面节点，两个时序问题一起消掉。
         function switchTab(key) {
             if (!key) { return; }
+            var hit = false;
             $$('.sg-tab').forEach(function (t) {
-                if (t.getAttribute('data-tab') === key) { t.classList.add('active'); t.setAttribute('aria-selected', 'true'); }
+                if (t.getAttribute('data-tab') === key) { hit = true; t.classList.add('active'); t.setAttribute('aria-selected', 'true'); }
                 else { t.classList.remove('active'); t.setAttribute('aria-selected', 'false'); }
             });
+            // 老版本存的页签 key（general/gate/meta/library/server）在这版已经不存在，
+            // 匹配不到就退回首页，否则会出现「一个面板都不显示」的白页。
+            if (!hit) { switchTab('home'); return; }
             $$('.sg-panel').forEach(function (p) {
                 if (p.id === 'sgPanel-' + key) { p.classList.add('active'); }
                 else { p.classList.remove('active'); }
@@ -272,41 +281,61 @@ define([], function () {
             var resetBtn = el.closest('[data-reset]');
             if (resetBtn) { ev.preventDefault(); reset(resetBtn.getAttribute('data-reset')); return; }
 
-            // 媒体库多选下拉
+            // 媒体库多选下拉（治理范围）
             var msToggle = el.closest('[data-ms-toggle]');
-            if (msToggle) { ev.preventDefault(); togglePicker(); return; }
+            if (msToggle) { ev.preventDefault(); togglePicker(msToggle.getAttribute('data-ms-toggle')); return; }
 
             var msAll = el.closest('[data-ms-all]');
             if (msAll) {
                 ev.preventDefault();
-                $$('.sg-lib').forEach(function (b) { b.checked = true; });
-                updatePickerSummary();
+                setAllChecks(true);
+                commitScope();
                 return;
             }
 
             var msNone = el.closest('[data-ms-none]');
             if (msNone) {
                 ev.preventDefault();
-                $$('.sg-lib').forEach(function (b) { b.checked = false; });
-                updatePickerSummary();
+                setAllChecks(false);
+                commitScope();
+                return;
+            }
+
+            // 字幕语言多选下拉
+            var subAll = el.closest('[data-sub-all]');
+            if (subAll) {
+                ev.preventDefault();
+                $$('.sg-sublang').forEach(function (b) { b.checked = true; });
+                updateSubSummary();
+                return;
+            }
+
+            var subNone = el.closest('[data-sub-none]');
+            if (subNone) {
+                ev.preventDefault();
+                $$('.sg-sublang').forEach(function (b) { b.checked = false; });
+                updateSubSummary();
                 return;
             }
 
             // 点在下拉外面就收起
-            if (!el.closest('#sgLibPicker')) { togglePicker(false); }
+            if (!el.closest('#sgLibPicker')) { togglePicker('sgLibPicker', false); }
+            if (!el.closest('#sgSubPicker')) { togglePicker('sgSubPicker', false); }
         }
 
-        // 勾选变化后立刻刷新「已选 N 个」摘要
-        var changeBound = false;
+        // 勾选变化后立刻刷新摘要；治理范围的勾选会顺手写回服务端（两页共用同一份数据，不写就会不一致）
         function onDocChange(ev) {
             var t = ev.target;
-            if (!t || !t.classList || !t.classList.contains('sg-lib')) { return; }
-            updatePickerSummary();
+            if (!t || !t.classList) { return; }
+            if (t.classList.contains('sg-lib') || t.classList.contains('sg-lib2')) {
+                commitScope();
+                return;
+            }
+            if (t.classList.contains('sg-sublang')) {
+                updateSubSummary();
+            }
         }
-        if (!changeBound) {
-            changeBound = true;
-            document.addEventListener('change', onDocChange, true);
-        }
+        document.addEventListener('change', onDocChange, true);
 
         if (!delegateBound) {
             delegateBound = true;
@@ -324,84 +353,193 @@ define([], function () {
         var statusBtn = $id('sgStatusBtn');
         if (statusBtn) { statusBtn.onclick = refreshStatus; }
 
-        // ─────── 媒体库范围 / 批量媒体库设置 ───────
+        // ─────────────── 媒体库：一处模型，两处视图 ───────────────
+        // sgScope = 服务端已保存的治理范围（空数组 = 全部库）。
+        // 首页那份下拉（.sg-lib）和「媒体库设置」页表格（.sg-lib2）都只是它的视图，
+        // 任何一边改动都写回 sgScope 并立刻 POST，避免两处不一致。
         var sgLibraries = [];
+        var sgScope = [];
+        var scopeTimer = null;
 
         function libHint(text) {
             var node = $id('sgLibHint');
             if (node) { node.textContent = text || ''; }
         }
 
-        function renderLibraries(scope) {
+        function libTarget(label) {
+            var node = $id('sgLibTarget');
+            if (node) { node.textContent = label || ''; }
+        }
+
+        function boxEls() {
+            return $$('.sg-lib').concat($$('.sg-lib2'));
+        }
+
+        function applyModelToChecks() {
+            var set = {};
+            (sgScope || []).forEach(function (s) { set[s] = true; });
+            var all = !sgScope || sgScope.length === 0;
+            boxEls().forEach(function (b) {
+                var id = b.getAttribute('data-id');
+                b.checked = all || !!set[id];
+            });
+            updatePickerSummary();
+        }
+
+        function setAllChecks(checked) {
+            boxEls().forEach(function (b) { b.checked = checked; });
+        }
+
+        function readCheckedIds() {
+            var ids = [];
+            var seen = {};
+            boxEls().forEach(function (b) {
+                if (!b.checked) { return; }
+                var id = b.getAttribute('data-id');
+                if (id && !seen[id]) { seen[id] = true; ids.push(id); }
+            });
+            return ids;
+        }
+
+        // 勾选 → 模型：全勾 / 全不勾 都归一到「全部库」（空串），这样以后新增的库自动纳入
+        function commitScope() {
+            var total = sgLibraries.length;
+            var ids = readCheckedIds();
+
+            // 「至少要留一个库」：空范围在服务端语义上是「全部库」，所以「取消最后一个勾选」不等于「什么都不管」，
+            // 反而会把范围放大到全库。这里直接拦住，并把刚取消的那个勾回去。
+            if (total > 0 && ids.length === 0) {
+                applyModelToChecks();
+                libHint('至少要保留一个媒体库：想放开成「全部库」，请在首页下拉里点「全选」，不要全部取消。');
+                return;
+            }
+
+            var normalized = (total === 0 || ids.length === 0 || ids.length === total) ? [] : ids;
+            sgScope = normalized;
+            applyModelToChecks();
+            renderLibTargetLine();
+
+            if (scopeTimer) { clearTimeout(scopeTimer); }
+            scopeTimer = setTimeout(function () {
+                scopeTimer = null;
+                saveScope(true);
+            }, 400);
+        }
+
+        function saveScope(silent) {
+            var payload = (sgScope || []).join(';');
+            if (!silent) { libHint('保存范围…'); }
+            return serverPost('StrmGuard/Libraries/Scope', { Ids: payload }).then(function (r) {
+                var d = typeof r === 'string' ? JSON.parse(r) : r;
+                if (!silent) { libHint((d && d.message) || '已保存'); }
+                else { libHint('治理范围已自动保存：' + ((d && d.message) || 'ok')); }
+                if (d && d.scope) { sgScope = d.scope; applyModelToChecks(); renderLibTargetLine(); }
+            }, function () {
+                libHint('保存范围失败（需要管理员登录）');
+            });
+        }
+
+        function scopeNames(scope) {
+            var set = {};
+            (scope || []).forEach(function (s) { set[s] = true; });
+            return sgLibraries
+                .filter(function (l) { return set[l.id]; })
+                .map(function (l) { return l.name; });
+        }
+
+        function renderLibTargetLine() {
+            var names = scopeNames(sgScope);
+            libTarget(sgScope.length === 0
+                ? '治理范围：全部 ' + sgLibraries.length + ' 个库（含以后新增的，只读库会被跳过）'
+                : '治理范围：' + names.length + ' 个库 —— ' + names.join('、'));
+        }
+
+        function onOff(v, onText, offText) {
+            return v ? '<span class="sg-on">' + (onText || '开') + '</span>'
+                     : '<span class="sg-off">' + (offText || '关') + '</span>';
+        }
+
+        // 媒体库当前状态表（第四页）：勾选列 + 可写标识 + 关键设置
+        function renderLibTable() {
             var tbody = $id('sgLibRows');
             if (!tbody) { return; }
             tbody.innerHTML = '';
             if (!sgLibraries.length) {
-                tbody.innerHTML = '<tr><td colspan="6">没有读到媒体库</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="10">没有读到媒体库</td></tr>';
                 return;
             }
             var set = {};
-            (scope || []).forEach(function (s) { set[s] = true; });
+            (sgScope || []).forEach(function (s) { set[s] = true; });
+            var all = sgScope.length === 0;
+
             sgLibraries.forEach(function (lib) {
                 var tr = document.createElement('tr');
-                var inScope = !!set[lib.id];
-                tr.innerHTML = '<td>' + (lib.name || '') + (inScope ? ' <span style="color:#52b54b">●</span>' : '') + '</td>' +
+                var langs = lib.subtitleLanguages ? lib.subtitleLanguages : '（空）';
+                // 只读库要一眼看得出来：批量更新会跳过它们
+                var wr = lib.writable
+                    ? '<span class="sg-badge">可写</span>'
+                    : '<span class="sg-badge warn">只读</span>';
+                tr.innerHTML = '<td class="sg-ck"><input type="checkbox" class="sg-lib2" /></td>' +
+                    '<td>' + (lib.name || '') + '</td>' +
                     '<td>' + (lib.type || '-') + '</td>' +
-                    '<td style="max-width:420px;word-break:break-all">' + (lib.paths || []).join('<br/>') + '</td>' +
-                    '<td>' + (lib.realtime ? '开' : '关') + '</td>' +
-                    '<td>' + (lib.tmdb ? '开' : '关') + '</td>' +
-                    '<td>' + (lib.multiVersionByMetadata ? '开' : '关') + '</td>';
+                    '<td>' + wr + '</td>' +
+                    '<td style="max-width:320px;word-break:break-all">' + ((lib.paths || []).join('<br/>') || '-') + '</td>' +
+                    '<td>' + onOff(lib.realtime) + '</td>' +
+                    '<td>' + onOff(lib.tmdb) + '</td>' +
+                    '<td>' + onOff(lib.saveLocalMetadata) + '</td>' +
+                    '<td>' + onOff(lib.multiVersionByMetadata) + '</td>' +
+                    '<td>' + langs + '</td>';
+                var box = tr.querySelector('.sg-lib2');
+                if (box) {
+                    box.setAttribute('data-id', lib.id || '');
+                    box.setAttribute('data-name', lib.name || '');
+                    box.checked = all || !!set[lib.id];
+                }
                 tbody.appendChild(tr);
             });
         }
 
-        // ── 多选下拉：勾选框列表（对齐神医助手的下拉勾选） ──
-        function pickerEls() {
-            return {
-                box: $id('sgLibPicker'),
-                panel: $id('sgLibPickerPanel'),
-                text: $id('sgLibPickerText'),
-                count: $id('sgLibCount')
-            };
-        }
-
+        // ── 治理范围：多选下拉（首页） ──
         function updatePickerSummary() {
             var boxes = $$('.sg-lib');
             var picked = boxes.filter(function (b) { return b.checked; });
-            var els = pickerEls();
+            var text = $id('sgLibPickerText');
+            var count = $id('sgLibCount');
             var label;
             if (!boxes.length || !picked.length || picked.length === boxes.length) {
                 label = '全部媒体库（未限制）';
             } else {
                 var names = picked.map(function (b) { return b.getAttribute('data-name') || b.getAttribute('data-id'); });
-                var shown = names.slice(0, 3).join('、');
-                label = '已选 ' + picked.length + '/' + boxes.length + ' 个：' + shown + (names.length > 3 ? ' 等' : '');
+                label = '已选 ' + picked.length + '/' + boxes.length + ' 个：' + names.slice(0, 3).join('、') + (names.length > 3 ? ' 等' : '');
             }
-            if (els.text) { els.text.textContent = label; }
-            if (els.count) { els.count.textContent = boxes.length ? (picked.length + '/' + boxes.length + ' 已选') : ''; }
+            if (text) { text.textContent = label; }
+            if (count) { count.textContent = boxes.length ? (picked.length + '/' + boxes.length + ' 已选') : ''; }
         }
 
-        function togglePicker(open) {
-            var els = pickerEls();
-            if (!els.panel) { return; }
-            var next = (typeof open === 'boolean') ? open : els.panel.hidden;
-            els.panel.hidden = !next;
-            if (els.box) { els.box.classList.toggle('open', next); }
-            var btn = $id('sgLibPickerBtn');
+        function togglePicker(id, open) {
+            var box = $id(id === 'sgSubPicker' ? 'sgSubPicker' : 'sgLibPicker');
+            var panel = $id(id === 'sgSubPicker' ? 'sgSubPickerPanel' : 'sgLibPickerPanel');
+            if (!panel) { return; }
+            var next = (typeof open === 'boolean') ? open : panel.hidden;
+            panel.hidden = !next;
+            if (box) { box.classList.toggle('open', next); }
+            var btn = $id(id === 'sgSubPicker' ? 'sgSubPickerBtn' : 'sgLibPickerBtn');
             if (btn) { btn.setAttribute('aria-expanded', next ? 'true' : 'false'); }
         }
 
-        function renderPicker(scope) {
+        function renderPicker() {
             var list = $id('sgLibList');
             if (!list) { return; }
-            var set = {};
-            (scope || []).forEach(function (s) { set[s] = true; });
             list.innerHTML = '';
             if (!sgLibraries.length) {
                 list.innerHTML = '<div class="sg-ms-empty">没有读到媒体库</div>';
                 updatePickerSummary();
                 return;
             }
+            var set = {};
+            (sgScope || []).forEach(function (s) { set[s] = true; });
+            var all = sgScope.length === 0;
+
             sgLibraries.forEach(function (lib) {
                 var item = document.createElement('label');
                 item.className = 'sg-ms-item';
@@ -412,7 +550,7 @@ define([], function () {
                 box.setAttribute('data-id', lib.id || '');
                 box.setAttribute('data-name', lib.name || '');
                 box.setAttribute('data-writable', lib.writable ? '1' : '0');
-                box.checked = !!set[lib.id];
+                box.checked = all || !!set[lib.id];
 
                 var name = document.createElement('span');
                 name.className = 'sg-ms-name';
@@ -429,44 +567,77 @@ define([], function () {
             updatePickerSummary();
         }
 
+        // ── 字幕语言：多选下拉（第三页） ──
+        var SUB_LANGS = [
+            ['chi', '中文'], ['eng', '英语'], ['jpn', '日语'], ['kor', '韩语'],
+            ['fre', '法语'], ['ger', '德语'], ['spa', '西班牙语'], ['rus', '俄语'],
+            ['por', '葡萄牙语'], ['ita', '意大利语'], ['tha', '泰语'], ['vie', '越南语']
+        ];
+
+        function renderSubPicker() {
+            var list = $id('sgSubList');
+            if (!list) { return; }
+            list.innerHTML = '';
+            SUB_LANGS.forEach(function (pair) {
+                var item = document.createElement('label');
+                item.className = 'sg-ms-item';
+
+                var box = document.createElement('input');
+                box.type = 'checkbox';
+                box.className = 'sg-sublang';
+                box.setAttribute('data-code', pair[0]);
+
+                var name = document.createElement('span');
+                name.className = 'sg-ms-name';
+                name.textContent = pair[1] + '（' + pair[0] + '）';
+
+                item.appendChild(box);
+                item.appendChild(name);
+                list.appendChild(item);
+            });
+            updateSubSummary();
+        }
+
+        function updateSubSummary() {
+            var boxes = $$('.sg-sublang');
+            var picked = boxes.filter(function (b) { return b.checked; });
+            var text = $id('sgSubPickerText');
+            var count = $id('sgSubCount');
+            if (text) {
+                text.textContent = picked.length
+                    ? '已选 ' + picked.length + ' 种：' + picked.map(function (b) { return b.getAttribute('data-code'); }).join(',')
+                    : '不改（保持库当前设置）';
+            }
+            if (count) { count.textContent = picked.length ? (picked.length + ' 已选') : ''; }
+        }
+
+        function pickedSubLanguages() {
+            return $$('.sg-sublang')
+                .filter(function (b) { return b.checked; })
+                .map(function (b) { return b.getAttribute('data-code'); })
+                .join(',');
+        }
+
         function loadLibraries() {
             var list = $id('sgLibList');
             if (list) { list.innerHTML = '<div class="sg-ms-empty">读取中…</div>'; }
             ApiClient.getJSON(ApiClient.getUrl('StrmGuard/Libraries')).then(function (d) {
                 sgLibraries = d.libraries || [];
-                renderPicker(d.scope || []);
-                renderLibraries(d.scope || []);
+                sgScope = d.scope || [];
+                renderPicker();
+                renderLibTable();
+                renderLibTargetLine();
+                applyModelToChecks();
+
                 var writable = sgLibraries.filter(function (l) { return l.writable; }).length;
-                libHint((d.scopeMode === 'all' ? '当前：全部媒体库（未设范围）' : '当前：已选 ' + (d.scope || []).length + ' 个库') +
+                libHint((d.scopeMode === 'all' ? '当前：全部媒体库（未设范围）' : '当前：已选 ' + sgScope.length + ' 个库') +
                     '｜可写库 ' + writable + '/' + sgLibraries.length +
                     (writable < sgLibraries.length ? '（灰掉的库在当前 Emby 上不支持批量写入）' : ''));
             }, function () {
                 if (list) { list.innerHTML = '<div class="sg-ms-empty">读取失败（需要管理员登录）</div>'; }
                 var tbody = $id('sgLibRows');
-                if (tbody) { tbody.innerHTML = '<tr><td colspan="6">读取失败（需要管理员登录）</td></tr>'; }
-            });
-        }
-
-        function selectedLibraryIds() {
-            var ids = [];
-            $$('.sg-lib').forEach(function (box) {
-                if (box.checked && box.getAttribute('data-id')) { ids.push(box.getAttribute('data-id')); }
-            });
-            return ids;
-        }
-
-        function applyScope() {
-            var ids = selectedLibraryIds();
-            var total = $$('.sg-lib').length;
-            // 不勾 或 全勾 都按「全部库」处理：留空以后新增的库也自动纳入
-            var payload = (total === 0 || ids.length === 0 || ids.length === total) ? '' : ids.join(';');
-            libHint('保存范围…');
-            serverPost('StrmGuard/Libraries/Scope', { Ids: payload }).then(function (r) {
-                var d = typeof r === 'string' ? JSON.parse(r) : r;
-                libHint((d && d.message) || '已保存');
-                loadLibraries();
-            }, function () {
-                libHint('保存失败');
+                if (tbody) { tbody.innerHTML = '<tr><td colspan="10">读取失败（需要管理员登录）</td></tr>'; }
+                libTarget('');
             });
         }
 
@@ -476,53 +647,389 @@ define([], function () {
             return input.value === 'true';
         }
 
+        function renderApplyRows(d) {
+            var tbody = $id('sgApplyRows');
+            if (!tbody) { return; }
+            tbody.innerHTML = '';
+
+            var changes = (d && d.changed) || [];
+            var errors = (d && d.errors) || [];
+            var names = (d && d.targets) || [];
+
+            if (!names.length && !changes.length && !errors.length) {
+                tbody.innerHTML = '<tr><td colspan="2">没有可显示的结果</td></tr>';
+                return;
+            }
+
+            names.forEach(function (name) {
+                var hit = null;
+                changes.forEach(function (c) { if (!hit && c.indexOf(name + '：') === 0) { hit = c.substring(name.length + 1); } });
+                var bad = null;
+                errors.forEach(function (e) { if (!bad && e.indexOf(name + '：') === 0) { bad = e.substring(name.length + 1); } });
+
+                var tr = document.createElement('tr');
+                tr.innerHTML = '<td>' + name + '</td><td>' +
+                    (bad ? '<span style="color:#e06b6b">失败：' + bad + '</span>'
+                         : hit ? '<span class="sg-on">' + hit + '</span>'
+                               : '<span class="sg-off">本来就是所选值，无需改动</span>') + '</td>';
+                tbody.appendChild(tr);
+            });
+
+            // 没落到 targets 里的错误（例如整个库找不到）也补一行
+            errors.forEach(function (e) {
+                var shown = names.some(function (n) { return e.indexOf(n + '：') === 0; });
+                if (shown) { return; }
+                var tr = document.createElement('tr');
+                tr.innerHTML = '<td>-</td><td><span style="color:#e06b6b">' + e + '</span></td>';
+                tbody.appendChild(tr);
+            });
+        }
+
         function applyLibraryOptions() {
-            // 勾了就按勾的来；一个都没勾 = 全部（只写可写的库，只读库会报错）
-            var boxes = $$('.sg-lib');
-            var checked = boxes.filter(function (b) { return b.checked; });
-            var pool = checked.length ? checked : boxes;
-            var ids = pool
-                .filter(function (b) { return b.getAttribute('data-writable') === '1' && b.getAttribute('data-id'); })
-                .map(function (b) { return b.getAttribute('data-id'); });
-            var subLangs = $id('sgLibSubLangs');
-            var metaLang = $id('sgLibMetaLang');
+            // 作用对象 = 已保存的治理范围（服务端也只按范围处理，传 Ids 也不看）
             var body = {
-                Ids: ids.join(';'),
                 RealtimeMonitor: triValue('sgLibRealtime'),
                 EnableTmdb: triValue('sgLibTmdb'),
                 MultiVersionByMetadata: triValue('sgLibMultiVersion'),
                 SaveLocalMetadata: triValue('sgLibSaveLocal'),
-                SubtitleLanguages: subLangs ? subLangs.value : '',
-                PreferredMetadataLanguage: metaLang ? metaLang.value : ''
+                SubtitleLanguages: pickedSubLanguages(),
+                PreferredMetadataLanguage: (function () {
+                    var s = $id('sgLibMetaLang');
+                    return s ? (s.value || '') : '';
+                })()
             };
 
-            libHint('写入媒体库设置…');
-            serverPost('StrmGuard/Libraries/Apply', body).then(function (r) {
+            var names = scopeNames(sgScope);
+            var out = $id('sgLibResult');
+            if (out) { out.textContent = '写入中（对象：' + (names.length ? names.join('、') : '全部库，只读跳过') + '）…'; }
+
+            // 先确保勾选已落盘，再写库设置——避免「刚勾完就点更新，服务端还用旧范围」
+            saveScope(true).then(function () {
+                return serverPost('StrmGuard/Libraries/Apply', body);
+            }).then(function (r) {
                 var d = typeof r === 'string' ? JSON.parse(r) : r;
-                var lines = [];
-                if (d && d.message) { lines.push(d.message); }
-                if (d && d.changed && d.changed.length) { lines.push(d.changed.join('；')); }
-                if (d && d.errors && d.errors.length) { lines.push('失败：' + d.errors.join('；')); }
-                libHint(lines.join(' ｜ '));
+                if (out) { out.textContent = (d && d.message) || '已提交'; }
+                renderApplyRows(d);
                 loadLibraries();
             }, function () {
-                libHint('写入失败（查看 Emby 日志）');
+                if (out) { out.textContent = '写入失败（查看 Emby 日志）'; }
             });
         }
 
+        // ─────────────── 版本信息 ───────────────
+
+        function setVerLatest(text, color) {
+            var node = $id('sgVerLatest');
+            if (!node) { return; }
+            node.textContent = text;
+            node.style.color = color || '';
+        }
+
+        function loadVersion(checkRemote) {
+            ApiClient.getJSON(ApiClient.getUrl('StrmGuard/Version?Local=' + (checkRemote ? 'false' : 'true'))).then(function (d) {
+                var v = $id('sgVerVersion');
+                if (v) { v.textContent = 'v' + (d.version || '?'); }
+                var repo = $id('sgVerRepo');
+                if (repo && d.repo) { repo.textContent = d.repo; repo.setAttribute('href', d.repo); }
+                if (!checkRemote) { return; }
+
+                var out = $id('sgVerResult');
+                if (d.latest) { setVerLatest('v' + d.latest, d.hasUpdate ? '#e0a37b' : '#5fbf7f'); }
+                if (out) {
+                    out.textContent = (d.message || '') +
+                        (d.checkedAt ? '（检查于 ' + d.checkedAt + (d.proxied ? '，经代理' : '，直连') + '）' : '');
+                    out.style.color = d.hasUpdate ? '#e0a37b' : (d.ok ? '#5fbf7f' : '');
+                }
+            }, function () {
+                var out = $id('sgVerResult');
+                if (out) { out.textContent = '版本接口不可用'; }
+            });
+        }
+
+        // ─────────────── 出站代理测试 ───────────────
+
+        function testProxy(direct) {
+            var urlInput = $id('OutboundProxyUrl');
+            var proxyUrl = urlInput ? (urlInput.value || '').trim() : '';
+            var out = $id('sgProxyResult');
+            var btn = $id(direct ? 'sgProxyTestDirect' : 'sgProxyTest');
+            if (btn) { btn.disabled = true; }
+            if (out) {
+                out.textContent = direct ? '测试中…（强制直连，不经代理）' : '测试中…（按当前代理地址请求 api.themoviedb.org）';
+                out.style.color = '';
+            }
+
+            serverPost('StrmGuard/Proxy/Test', {
+                Url: 'https://api.themoviedb.org/3/configuration',
+                // 用输入框里的值，未保存也能先测；direct = 绕过代理对照一次
+                ProxyUrl: direct ? 'direct' : proxyUrl
+            }).then(function (r) {
+                var d = typeof r === 'string' ? JSON.parse(r) : r;
+                if (out) {
+                    out.textContent = (d && d.message) || '没有返回信息';
+                    out.style.color = d && d.available ? '#5fbf7f' : '#e06b6b';
+                }
+                if (btn) { btn.disabled = false; }
+            }, function () {
+                if (out) {
+                    out.textContent = '不可用：请求没发出去（查看 Emby 日志）';
+                    out.style.color = '#e06b6b';
+                }
+                if (btn) { btn.disabled = false; }
+            });
+        }
+
+        function testOpenSubtitles() {
+            var btn = $id('sgOpenSubTest');
+            var out = $id('sgOpenSubResult');
+            var keyInput = $id('OpenSubtitlesApiKey');
+            var key = keyInput ? (keyInput.value || '').trim() : '';
+            if (btn) { btn.disabled = true; }
+            if (out) {
+                out.textContent = '测试中…（会经出站代理访问 api.opensubtitles.com）';
+                out.style.color = '';
+            }
+            // 前端传当前输入框的值，所以「刚改完还没保存」也能先测
+            serverPost('StrmGuard/OpenSub/Test', { ApiKey: key }).then(function (r) {
+                var d = typeof r === 'string' ? JSON.parse(r) : r;
+                if (out) {
+                    out.textContent = (d && d.message) || '没有返回信息';
+                    out.style.color = d && d.available ? '#5fbf7f' : '#e06b6b';
+                }
+                if (btn) { btn.disabled = false; }
+            }, function () {
+                if (out) {
+                    out.textContent = '不可用：请求没发出去（查看 Emby 日志）';
+                    out.style.color = '#e06b6b';
+                }
+                if (btn) { btn.disabled = false; }
+            });
+        }
+
+        // ─────────────── 抓取器排序（拖动） ───────────────
+        // 服务端 GET /StrmGuard/Fetchers?Type=Movie|Series 返回样本库里已启用的抓取器 id 列表，
+        // POST /StrmGuard/Fetchers/Order {Type,Order} 把顺序写到范围内所有同类库。
+        var FETCHER_NAMES = {
+            TheMovieDb: 'TMDb',
+            TheMovieDbImages: 'TMDb 图片',
+            NfoMetadata: 'NFO 元数据',
+            NfoImageProvider: 'NFO 图片',
+            Omdb: 'OMDb 评分',
+            OmdbImageProvider: 'OMDb 图片',
+            Fanart: 'Fanart.tv',
+            FanartTv: 'Fanart.tv',
+            FanartImageProvider: 'Fanart 图片',
+            TmdbImageProvider: 'TMDb 图片',
+            Tvdb: 'TVDB',
+            TvdbV4: 'TVDB v4',
+            TvdbImageProvider: 'TVDB 图片',
+            OpenSubtitles: 'OpenSubtitles',
+            SubDb: 'SubDB',
+            Subscene: 'Subscene',
+            EmbeddedImageExtractor: '视频内嵌图片',
+            EmbeddedMetadataExtractor: '视频内嵌元数据',
+            StudioImages: '制片厂图片',
+            ScreenGrab: '自动截帧',
+            MusicBrainz: 'MusicBrainz',
+            AudioDb: 'AudioDB',
+            Template: '模板'
+        };
+
+        function fetcherLabel(id) {
+            return FETCHER_NAMES[id] || id;
+        }
+
+        function fetchBox(type) {
+            return $id(type === 'Movie' ? 'sgFetchMovie' : 'sgFetchTv');
+        }
+
+        function renderFetchers(type, ids) {
+            var box = fetchBox(type);
+            if (!box) { return; }
+            box.innerHTML = '';
+            if (!ids || !ids.length) {
+                box.innerHTML = '<div class="sg-fetch-empty">没读到抓取器。先给这类库配一次抓取器，或该库还没扫描完。</div>';
+                return;
+            }
+            ids.forEach(function (id, i) {
+                var item = document.createElement('div');
+                item.className = 'sg-fetch-item';
+                item.setAttribute('data-id', id);
+                item.setAttribute('title', '拖动可调整优先级');
+                item.innerHTML = '<span class="sg-fetch-idx">' + (i + 1) + '</span>' +
+                    '<span class="sg-fetch-name">' + fetcherLabel(id) + '</span>' +
+                    '<span class="sg-fetch-id">' + id + '</span>' +
+                    '<span class="sg-grip">≡</span>';
+                box.appendChild(item);
+            });
+            bindFetchDrag(box);
+        }
+
+        // 原生 HTML5 拖拽：不引第三方库，桌面端够用；手机端点上下箭头式的重排意义不大，这里只做拖动。
+        function bindFetchDrag(box) {
+            var dragging = null;
+
+            function refreshIdx() {
+                Array.prototype.forEach.call(box.querySelectorAll('.sg-fetch-item'), function (it, i) {
+                    var idx = it.querySelector('.sg-fetch-idx');
+                    if (idx) { idx.textContent = String(i + 1); }
+                });
+            }
+
+            Array.prototype.forEach.call(box.querySelectorAll('.sg-fetch-item'), function (it) {
+                it.setAttribute('draggable', 'true');
+
+                it.addEventListener('dragstart', function (e) {
+                    dragging = it;
+                    it.classList.add('dragging');
+                    try {
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', it.getAttribute('data-id') || '');
+                    } catch (x) { }
+                });
+
+                it.addEventListener('dragend', function () {
+                    it.classList.remove('dragging');
+                    dragging = null;
+                    refreshIdx();
+                });
+
+                it.addEventListener('dragover', function (e) {
+                    if (!dragging || dragging === it) { return; }
+                    e.preventDefault();
+                    var rect = it.getBoundingClientRect();
+                    var after = (e.clientY - rect.top) > rect.height / 2;
+                    box.insertBefore(dragging, after ? it.nextSibling : it);
+                });
+
+                it.addEventListener('drop', function (e) { e.preventDefault(); });
+            });
+        }
+
+        function readFetcherOrder(type) {
+            var box = fetchBox(type);
+            if (!box) { return []; }
+            return Array.prototype.map.call(box.querySelectorAll('.sg-fetch-item'), function (it) {
+                return it.getAttribute('data-id');
+            });
+        }
+
+        function loadFetchers() {
+            ['Movie', 'Series'].forEach(function (type) {
+                var box = fetchBox(type);
+                if (box) { box.innerHTML = '<div class="sg-fetch-empty">读取中…</div>'; }
+
+                ApiClient.getJSON(ApiClient.getUrl('StrmGuard/Fetchers?Type=' + type)).then(function (d) {
+                    renderFetchers(type, d.fetchers || []);
+                    var hint = $id(type === 'Movie' ? 'sgFetchMovieHint' : 'sgFetchTvHint');
+                    if (hint) { hint.textContent = (d.message || '') + (d.type ? '（类型 ' + d.type + '）' : ''); }
+                }, function () {
+                    var b = fetchBox(type);
+                    if (b) { b.innerHTML = '<div class="sg-fetch-empty">读取失败（需要管理员登录）</div>'; }
+                });
+            });
+        }
+
+        function saveFetcherOrder(type) {
+            var order = readFetcherOrder(type);
+            var hint = $id(type === 'Movie' ? 'sgFetchMovieHint' : 'sgFetchTvHint');
+            if (!order.length) {
+                if (hint) { hint.textContent = '没有可保存的顺序'; }
+                return;
+            }
+            if (hint) { hint.textContent = '写入中…'; }
+            serverPost('StrmGuard/Fetchers/Order', { Type: type, Order: order.join(';') }).then(function (r) {
+                var d = typeof r === 'string' ? JSON.parse(r) : r;
+                if (!hint) { return; }
+                var msg = (d && d.message) || '已写入';
+                if (d && d.errors && d.errors.length) { msg += '（失败 ' + d.errors.length + ' 条：' + d.errors.join('；') + '）'; }
+                hint.textContent = msg;
+            }, function () {
+                if (hint) { hint.textContent = '写入失败（查看 Emby 日志）'; }
+            });
+        }
+
+        // ─────────────── 实验性：电影 / 电视剧分开开关多版本合并 ───────────────
+
+        function triText(id) {
+            var s = $id(id);
+            if (!s || s.value === '') { return null; }
+            return s.value === 'true';
+        }
+
+        function applyMultiVersion() {
+            var movies = triText('sgMvMovies');
+            var tv = triText('sgMvTv');
+            var out = $id('sgMvResult');
+            if (movies === null && tv === null) {
+                if (out) { out.textContent = '两项都选了「不改」，没有要写的值。'; }
+                return;
+            }
+            if (out) { out.textContent = '写入中…'; }
+
+            // 先落盘勾选范围，再写库设置，避免服务端用的是旧范围
+            saveScope(true).then(function () {
+                return serverPost('StrmGuard/Libraries/MultiVersion', { Movies: movies, Tv: tv });
+            }).then(function (r) {
+                var d = typeof r === 'string' ? JSON.parse(r) : r;
+                var msg = (d && d.message) || '已提交';
+                if (d && d.changed && d.changed.length) { msg += '：' + d.changed.join('；'); }
+                if (d && d.errors && d.errors.length) { msg += '｜失败 ' + d.errors.join('；'); }
+                if (out) { out.textContent = msg; }
+                loadLibraries();
+            }, function () {
+                if (out) { out.textContent = '写入失败（查看 Emby 日志）'; }
+            });
+        }
+
+        // ─────────────── 按钮绑定 ───────────────
         var libReloadBtn = $id('sgLibReload');
         if (libReloadBtn) { libReloadBtn.onclick = loadLibraries; }
+        var libReloadBtn2 = $id('sgLibReload2');
+        if (libReloadBtn2) { libReloadBtn2.onclick = loadLibraries; }
         var libSaveBtn = $id('sgLibSave');
-        if (libSaveBtn) { libSaveBtn.onclick = applyScope; }
+        if (libSaveBtn) { libSaveBtn.onclick = function () { saveScope(false); }; }
+        var libSaveBtn2 = $id('sgLibSave2');
+        if (libSaveBtn2) { libSaveBtn2.onclick = function () { saveScope(false); }; }
+
+        var libAllBtn = $id('sgLibAll');
+        if (libAllBtn) { libAllBtn.onclick = function () { setAllChecks(true); commitScope(); }; }
+        var libNoneBtn = $id('sgLibNone');
+        if (libNoneBtn) { libNoneBtn.onclick = function () { setAllChecks(false); commitScope(); }; }
+
+        var fetchMovieSave = $id('sgFetchMovieSave');
+        if (fetchMovieSave) { fetchMovieSave.onclick = function () { saveFetcherOrder('Movie'); }; }
+        var fetchTvSave = $id('sgFetchTvSave');
+        if (fetchTvSave) { fetchTvSave.onclick = function () { saveFetcherOrder('Series'); }; }
+        var fetchReload = $id('sgFetchReload');
+        if (fetchReload) { fetchReload.onclick = loadFetchers; }
+
+        var mvApply = $id('sgMvApply');
+        if (mvApply) { mvApply.onclick = applyMultiVersion; }
+
         var libApplyBtn = $id('sgLibApply');
         if (libApplyBtn) { libApplyBtn.onclick = applyLibraryOptions; }
 
+        var openSubBtn = $id('sgOpenSubTest');
+        if (openSubBtn) { openSubBtn.onclick = testOpenSubtitles; }
+
+        var verBtn = $id('sgVerCheck');
+        if (verBtn) { verBtn.onclick = function () { loadVersion(true); }; }
+
+        var proxyBtn = $id('sgProxyTest');
+        if (proxyBtn) { proxyBtn.onclick = function () { testProxy(false); }; }
+        var proxyDirectBtn = $id('sgProxyTestDirect');
+        if (proxyDirectBtn) { proxyDirectBtn.onclick = function () { testProxy(true); }; }
+
         // data-run / data-reset 由上面的 document 委托统一处理，这里不再逐个挂 onclick
 
+        renderSubPicker();
         load();
+        loadVersion(false);
         setTimeout(refreshStatus, 800);
         setTimeout(loadHealth, 1200);
         setTimeout(loadLibraries, 1400);
+        setTimeout(loadFetchers, 1800);
         return true;
     }
 

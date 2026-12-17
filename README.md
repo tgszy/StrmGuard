@@ -1,20 +1,72 @@
 # STRM Guard — Emby Server 插件
 
 > 一个面向 **.strm 资源 / 网盘风控 / 入库 / 刮削 / 字幕 / 多版本 / 局域网代理 / 服务端调优** 的 Emby 插件。
-> 版本 0.1.13 ｜ 目标框架 netstandard2.0 ｜ 一套源码三目标编译
+> 版本 0.1.18 ｜ 目标框架 netstandard2.0 ｜ 一套源码三目标编译
 >
 > | 你的 Emby 版本 | 装哪个包 | 说明 |
 > |---|---|---|
-> | 4.10.1.0 / 4.10.2.0 / 4.10.3.0 | `StrmGuard-0.1.13-emby410.zip` | 按 4.10 SDK 编译，`OpenMediaSource` 带 `consumerId` 参数 |
-> | 4.9.1.x | `StrmGuard-0.1.13-emby49.zip` | 按 NuGet SDK 4.9.1.90 编译 |
-> | **4.9.0.x（含 4.9.0.38、xiaoya 版）** | **`StrmGuard-0.1.13-emby490.zip`** | 用服务端自带 4.9.0.38 程序集编译；装 emby49 会报 `Could not load MediaBrowser.Controller, Version=4.9.1.90` |
-> | 4.8.x | `StrmGuard-0.1.13-emby49.zip` | 能加载，但服务端体检里的连接数项会自动跳过 |
+> | 4.10.1.0 / 4.10.2.0 / 4.10.3.0 | `StrmGuard-0.1.18-emby410.zip` | 按 4.10 SDK 编译，`OpenMediaSource` 带 `consumerId` 参数 |
+> | 4.9.1.x | `StrmGuard-0.1.18-emby49.zip` | 按 NuGet SDK 4.9.1.90 编译 |
+> | **4.9.0.x（含 4.9.0.38、xiaoya 版）** | **`StrmGuard-0.1.18-emby490.zip`** | 用服务端自带 4.9.0.38 程序集编译；装 emby49 会报 `Could not load MediaBrowser.Controller, Version=4.9.1.90` |
+> | 4.8.x | `StrmGuard-0.1.18-emby49.zip` | 能加载，但服务端体检里的连接数项会自动跳过 |
 >
 > 三包内容完全一致，区别只在引用的 Emby 程序集版本。**插件必须平铺在 `plugins/` 根目录，Emby 不扫子目录。**
 
 ---
 
 ## 更新记录
+
+### 0.1.18
+
+主题：**页签细化到 6 个、首页按神医助手的观感重排、新增抓取器拖拽排序与「电影/电视剧 分开开关」的多版本合并。**
+
+- **6 个页签**：`StrmGuard` / `媒体信息探测` / `刮削源管理` / `媒体库设置` / `服务端体检` / `实验性功能`
+  - 原第二页「元数据刮削」拆成两页：**媒体信息探测**（网盘限速 / 熔断 / 静默时段 / 探测节奏 / mediainfo 旁车）
+    ＋ **刮削源管理**（刮削速率 / TMDB / 豆瓣 / OMDb / Fanart / 字幕 / 补图 / 抓取器排序）
+- **首页改名 `StrmGuard`**；版本信息块移到**本页末尾**；免责声明改成**默认折叠**（点标题才展开）并放在页面置顶
+- **首页隐藏「STRM 根目录」**：路径靠容器映射，已经建好媒体库，字段留着只会误导。跳过目录名、每批数量、
+  批次间隔、精准上报、播放感知与每日维护全部保留
+- **代理区块改成神医助手的「启用代理服务器」形态**：一个开关 + 地址框 + 测试 / 直连对照两个按钮，
+  生效方式与域名白名单收进「高级」折叠里；文案明确写「与播放无关」
+- **新增抓取器排序**：`GET /StrmGuard/Fetchers?Type=Movie|Series` 读样本库的抓取器，
+  `POST /StrmGuard/Fetchers/Order` 写回（同时改 `MetadataFetchers` 与 `MetadataFetcherOrder`）；
+  前端原生 HTML5 拖动排序，显示名做中文映射（TheMovieDb→TMDb、NfoMetadata→NFO 元数据…）
+- **治理范围至少要保留一个库**：全部取消时前端直接拦住并回退（空范围的语义是「全部库」，不能当「什么都不管」）
+- **媒体库状态表新增「可写」列**：`可写` / `只读` 徽标，一眼看出哪些库批量写入会被跳过
+- **实验性功能页的「多版本合并」改成神医助手同款方案**：电影 / 电视剧两个下拉（不改 / 合并 / 不合并）
+  ＋ 「应用到治理范围内的库」，调 `POST /StrmGuard/Libraries/MultiVersion`；
+  任务模式（report / metadata / rename）、演练、旁车改名收进下面的「高级」段落
+- **服务端体检页排版整理**：总览卡片 → 参数体检表 → 域名计数 → 立即执行四段，按钮不再和表格混排
+
+- **新增接口**：`GET /StrmGuard/Fetchers`、`POST /StrmGuard/Fetchers/Order`、`POST /StrmGuard/Libraries/MultiVersion`
+- **「一键写入库设置」和底部「保存插件配置」不是一回事**（两个都留着，改名区分）：
+  前者 `POST /StrmGuard/Libraries/Apply` 把实时监控 / TMDb / 本地元数据 / 字幕语言**写进 Emby 的库配置**（立即生效）；
+  后者 `updatePluginConfiguration` 只把**插件自己的设置**存进 `StrmGuard.xml`
+
+### 0.1.17
+
+主题：**配置页按功能重排成 5 个页签，补上「版本信息 / 检测更新」和「代理测试」，批量库设置与治理范围统一成一份数据。**
+
+- **5 个页签**（原来 通用/风控探测/刮削字幕/媒体库/服务端 全部打乱重排）：
+  `首页` / `元数据刮削` / `媒体库设置` / `服务端体检` / `实验性功能`
+- **首页 StrmGuard**：版本信息（插件版本 / 仓库地址 / 最新版本 + 「检测更新」）、仿神医助手的免责声明、
+  总开关、库路径与入库节奏、播放感知与每日维护、治理范围（多选下拉）、局域网 / 出站代理（带两个测试按钮）
+- **元数据刮削**：按「网盘防封控 / 刮削源防封控」两段分开——网盘限速熔断静默、探测与旁车、
+  刮削速率与每轮上限、豆瓣 / OMDb / Fanart 各自配额、TMDB 与图片、字幕、缺失补图
+- **媒体库设置**：一张表列出所有库的当前状态（实时监控 / TMDb / 本地元数据 / 原生多版本 / 字幕语言），
+  每行带勾选框；批量设置区改成下拉选择，字幕语言是**多选下拉勾选框**；「一键更新」后逐库回显结果
+- **治理范围与批量设置彻底互通**：首页下拉和第三页勾选框读写同一份 `LibraryScopeIds`，
+  任何一边改动都会自动 `POST /StrmGuard/Libraries/Scope`，不会再出现「范围勾了 A、批量写到了 B」
+- **服务端体检**：只留体检表 + 域名请求计数（新增「经代理」列）+ 9 个立即执行按钮
+- **实验性功能**：播放源接管（beta）、strm 目标可达性、全库扫描、删除消失条目、多版本合并与重命名
+- **新接口 `GET /StrmGuard/Version`**：读自身程序集版本，再查 GitHub 最新 tag。
+  `releases/latest` 对只打 tag 的仓库会 404，自动退回 `tags` 列表取第一个。
+  **该请求只按「出站代理开关」走，不看域名白名单**——查一次更新不该逼用户去改白名单
+- **新接口 `POST /StrmGuard/Proxy/Test`**：真实发一次 `api.themoviedb.org/3/configuration`，
+  返回走没走代理、HTTP 状态、耗时；`ProxyUrl:"direct"` 是强制直连对照。
+  实机对照结果：经 `http://192.168.0.111:20171` → 401 / 1855 ms（链路通），强制直连 → 15 s 超时（被墙）
+- 页签 key 换成 `home/scrape/library/health/lab`；旧 `sessionStorage.sgTab`（general/gate/…）匹配不到时自动回首页，
+  不会出现「一个面板都不显示」的白页
 
 ### 0.1.13
 
@@ -543,19 +595,20 @@ OpenSubtitles 需要账号（`用户名` + `密码`）+ API Key。填完跑 `Str
 
 聚合规则是**「TMDB 骨架 + 其它源只补不改」**，字段优先级写死在 `MetadataAggregator`：标题/简介/演职员/时长取 TMDB，`mpaa` 与 IMDb 评分取 OMDb，中文评分与中文简介兜底取豆瓣，logo 只有 Fanart.tv 有。主评分顺序 **豆瓣 > IMDb > TMDB**，其余来源一起写进 NFO 的 `<ratings>` 块（Emby/Kodi 都认）。
 
-### 5.13 局域网代理（0.1.4）
+### 5.13 局域网代理 → 已改为「启用代理服务器」（0.1.4 起为播放代理，0.1.17 起只做**出站**代理）
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `EnableLanProxy` | 关 | 播放源 Path 变成 `http://内网:8096/StrmGuard/Proxy?p=&e=&k=`，播放瞬间重读 strm 再 302 |
-| `ProxyBaseUrl` | 空 | 例如 `http://192.168.1.10:8096`；**建议写死**，留空时靠最近一次请求的 Host 兜底（重启后需要重新学习一次） |
-| `ProxySecret` | 空 | 留空自动生成 32 字节 hex 并落盘；换掉即让所有已发链接失效 |
-| `ProxyLinkTtlMinutes` | 720 | 链接有效期，播放时会重签，所以给 12 小时足够 |
-| `ProxyUseRedirect` | 开 | 关掉直接返回直链文本（200），只用于调试 |
+| `OutboundProxyEnabled` | 关 | 「启用代理服务器」总开关，只作用于插件自己访问 TMDB / OpenSubtitles / OMDb / Fanart / 豆瓣 / GitHub |
+| `OutboundProxyUrl` | 空 | 例如 `http://192.168.0.111:20171`；**测试按钮用输入框里的值，不保存也能先测** |
+| `OutboundProxyMode` | `whitelist` | `whitelist` 只代理 `OutboundProxyHosts` 里的域名；`all` 除内网外全走代理 |
+| `OutboundProxyHosts` | 见默认 | 逗号分隔、按后缀匹配（`douban.com` 覆盖 `movie.douban.com`） |
 
-**它解决什么**：网盘直链（尤其 115/夸克）几小时就过期，Emby 库里存的是旧的 strm 内容快照 → 直接播老直链必然 404。走代理后，每次播放都由插件现场读 strm 拿最新直链，**不用重扫库、不用等刮削任务**。
+内网地址（`192.168.` / `10.` / `172.16-31` / `127.` / `localhost`）**永远直连**。
+`GET /StrmGuard/Proxy` 已停用（401 或空响应），**播放链路完全不经过插件** —— 播放地址永远是 strm 里的原始直链。
 
-**它不做什么**：网关只回 302，**不搬流量**，播放器仍然直连网盘；想要真正中转（隐藏 IP / 统一走公网）请在前面加 Nginx/Caddy，配置片段见 `docs/v0.1.4-局域网代理与多源刮削.md`。签名绑定「路径 + 过期时间」，**不能拿它代理任意 URL**，不是开放代理。
+> 0.1.4–0.1.16 的「播放代理 / 302 重签」链路（`EnableLanProxy`、`ProxyBaseUrl`、`ProxySecret`、`ProxyLinkTtlMinutes`、`ProxyUseRedirect`）已移除：
+> 它会让播放流量绕一道插件、和「只给刮削走代理」的诉求相反。
 
 ---
 
@@ -657,18 +710,28 @@ curl -s -X POST "$BASE/StrmGuard/Proxy/Link?api_key=$TOKEN" \
      -d '{"Path":"D:\\strm\\电影\\2012 (2009)\\2012 (2009).strm"}' | jq -r .url
 ```
 
-**代理入口本身不需要 api_key**（播放器不会带），它靠签名自证：
-
-```bash
-# p=base64url(路径) e=过期ticks k=HMAC 前32位hex；校验通过 302 到 strm 里的最新直链，失败 403
-curl -sI "$BASE/StrmGuard/Proxy?p=...&e=...&k=..."
-
-# 关掉「用 302 跳转」后，同一个地址会直接返回直链文本（200），方便排查
-curl -s "$BASE/StrmGuard/Proxy?p=...&e=...&k=..."
-```
+**代理入口已停用（0.1.17 起）**：`/StrmGuard/Proxy` 只回 401 / 空响应，播放链路完全不经过插件。
+播放代理的年代留下的 `p/e/k` 签名参数仍会被忽略，请直接从库里删掉相关播放源。
 
 `/StrmGuard/Run` 的 `Task` 取值（0.1.4 全量）：
 `inventory` / `probe` / `mediainfo` / `scrape` / `poster` / `subtitle` / `multiversion` / `maintenance`。
+
+### 7.1 0.1.18 新增的三个接口
+
+```bash
+# 读某一类型（Movie / Series，也吃 movies / tvshows）的抓取器顺序；样本库取治理范围内第一个配了抓取器的库
+curl -s -H "X-Emby-Token: $TOKEN" "$BASE/StrmGuard/Fetchers?Type=Movie"
+# → {"ok":true,"type":"Movie","sampleLibrary":"STRM测试","fetchers":["TheMovieDb",...],"order":[..]}
+
+# 写回顺序（分号或逗号分隔）；同时改 MetadataFetchers 与 MetadataFetcherOrder，只作用于范围内同类库
+curl -s -X POST -H "X-Emby-Token: $TOKEN" -H "Content-Type: application/json" \
+  -d '{"Type":"Movie","Order":"TheMovieDb;NfoMetadata;Omdb"}' "$BASE/StrmGuard/Fetchers/Order"
+
+# 电影 / 电视剧 分开开关「同库内按元数据合并多版本」；null（不传）= 不改
+curl -s -X POST -H "X-Emby-Token: $TOKEN" -H "Content-Type: application/json" \
+  -d '{"Movies":true,"Tv":false}' "$BASE/StrmGuard/Libraries/MultiVersion"
+# → {"ok":true,"changed":["STRM测试：按元数据合并多版本=开"],"targets":["STRM测试"],"message":"已写入 1 处"}
+```
 
 如果这组路由在你的 Emby 版本上没注册（少见，见 §9），用 Emby 原生接口触发同一个任务：
 

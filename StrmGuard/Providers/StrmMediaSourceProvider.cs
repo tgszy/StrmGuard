@@ -13,16 +13,11 @@ using StrmGuard.Proxy;
 namespace StrmGuard.Providers
 {
     /// <summary>
-    /// 播放源接管。
+    /// 播放源接管（beta，默认关闭）。
     ///
-    /// 两种用法：
-    ///   A) EnableLanProxy = true（推荐）：返回的 Path 是插件的签名代理地址，
-    ///      客户端只看到 Emby 地址，插件在真正播放的瞬间重新读 strm，拿到最新直链后再 302。
-    ///   B) 只开 EnableSourceOverride：返回 strm 里的原始直链（v0.1 的 beta 行为）。
-    ///
-    /// 注意：
-    ///   - 不同 Emby 版本对"内置源 + 插件源"的合并策略不完全一致，先在小库验证；
-    ///   - Emby 4.10 起 OpenMediaSource 多了一个 consumerId 参数，用条件编译区分（见 csproj EMBY410）。
+    /// 只做一件事：把 strm 里的直链作为 MediaSource 交给 Emby。
+    /// **不再有任何代理地址** —— 0.1.14 起播放链路完全不经过插件，
+    /// 插件只在「刮削 / 字幕 / 补图 / 探测」这些自己的出站请求上按需走局域网代理。
     /// </summary>
     public class StrmMediaSourceProvider : IMediaSourceProvider
     {
@@ -38,8 +33,7 @@ namespace StrmGuard.Providers
             var results = new List<MediaSourceInfo>();
 
             var cfg = Plugin.Settings;
-            var useProxy = cfg.EnableLanProxy;
-            if ((!cfg.EnableSourceOverride && !useProxy) || item == null || !StrmLibraryHelper.IsStrmItem(item))
+            if (!cfg.EnableSourceOverride || item == null || !StrmLibraryHelper.IsStrmItem(item))
             {
                 return Task.FromResult(results);
             }
@@ -56,21 +50,9 @@ namespace StrmGuard.Providers
                 record.Target = target;
             }
 
+            // 播放地址永远是 strm 里的原始直链：插件不接管、不改写、不走代理。
+            // 出站代理（OutboundProxy）只作用于插件自己去刮削/取字幕的那些外网请求。
             var playPath = target;
-            if (useProxy)
-            {
-                var secret = ProxyLink.EnsureSecret(cfg);
-                var baseUrl = ProxyLink.ResolveBaseUrl(cfg);
-                var proxyUrl = ProxyLink.BuildUrl(baseUrl, item.Path, secret, cfg.ProxyLinkTtlMinutes);
-                if (string.IsNullOrWhiteSpace(proxyUrl))
-                {
-                    _logger.Warn("STRM Guard: 代理地址生成失败（请检查 ProxyBaseUrl），本次回退为原始直链");
-                }
-                else
-                {
-                    playPath = proxyUrl;
-                }
-            }
 
             var source = new MediaSourceInfo
             {

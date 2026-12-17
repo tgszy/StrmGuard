@@ -108,13 +108,36 @@ namespace StrmGuard.Tasks
             var stateStore = runtime.State;
             var client = new TmdbClient(_httpClient, _jsonSerializer, _logger);
 
-            var items = StrmLibraryHelper.GetStrmItems(_libraryManager)
-                .Where(i =>
+            var items = new List<MediaBrowser.Controller.Entities.BaseItem>();
+            var localSkip = 0;
+
+            foreach (var candidate in StrmLibraryHelper.GetStrmItems(_libraryManager))
+            {
+                var record = stateStore.Get(candidate.Path);
+                if (record != null && record.LastScrapeUtcTicks != 0)
                 {
-                    var record = stateStore.Get(i.Path);
-                    return record == null || record.LastScrapeUtcTicks == 0;
-                })
-                .ToList();
+                    continue;
+                }
+
+                // 本地已经刮过（同目录已有同名 .nfo），就不再花 TMDB 配额重刮一次；
+                // 这一条同时解决「换了库目录、状态记录对不上路径」导致的整库重刮。
+                if (cfg.ScrapeSkipLocalNfo && HasLocalNfo(candidate.Path))
+                {
+                    var exist = stateStore.GetOrAdd(candidate.Path);
+                    exist.LastScrapeUtcTicks = StrmRecord.Now;
+                    exist.LastError = "本地已有 NFO，跳过";
+                    localSkip++;
+                    continue;
+                }
+
+                items.Add(candidate);
+            }
+
+            if (localSkip > 0)
+            {
+                stateStore.Save();
+                _logger.Info("STRM Guard: 本地已有 NFO 跳过 {0} 个（不重复刮削）", localSkip);
+            }
 
             if (items.Count == 0)
             {
@@ -123,6 +146,16 @@ namespace StrmGuard.Tasks
             }
 
             _logger.Info("STRM Guard: 待刮削 {0} 个", items.Count);
+
+            // 每轮上限：把「一次跑多久」变成可控数字，而不是靠 2 小时硬超时兜底
+            var maxPerRun = cfg.ScrapeMaxPerRun < 1 ? 200 : cfg.ScrapeMaxPerRun;
+            if (items.Count > maxPerRun)
+            {
+                _logger.Info("STRM Guard: 本轮只刮 {0} 个（上限 ScrapeMaxPerRun={1}，剩余 {2} 个下轮继续）",
+                    maxPerRun, maxPerRun, items.Count - maxPerRun);
+                items = items.Take(maxPerRun).ToList();
+            }
+
             var perMinute = cfg.ScrapePerMinute < 1 ? 1 : cfg.ScrapePerMinute;
             var intervalMs = (int)Math.Ceiling(60000.0 / perMinute);
 
@@ -467,6 +500,39 @@ namespace StrmGuard.Tasks
             catch (Exception ex)
             {
                 _logger.Debug("STRM Guard: 图片下载失败 {0} - {1}", url, ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 判断这个 strm 旁边是否已经躺着刮削产物（同名 .nfo，或文件夹级 movie.nfo）。
+        /// 有就说明「这个资源本地已经有元数据了」，不必再去 TMDB 花配额。
+        /// </summary>
+        private static bool HasLocalNfo(string strmPath)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(strmPath))
+                {
+                    return false;
+                }
+
+                var dir = Path.GetDirectoryName(strmPath);
+                if (string.IsNullOrEmpty(dir))
+                {
+                    return false;
+                }
+
+                var baseName = Path.GetFileNameWithoutExtension(strmPath);
+                if (!string.IsNullOrEmpty(baseName) && File.Exists(Path.Combine(dir, baseName + ".nfo")))
+                {
+                    return true;
+                }
+
+                return File.Exists(Path.Combine(dir, "movie.nfo"));
+            }
+            catch
+            {
+                return false;
             }
         }
 

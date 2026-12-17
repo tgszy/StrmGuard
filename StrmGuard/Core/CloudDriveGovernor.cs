@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using MediaBrowser.Common.Net;
 using MediaBrowser.Model.Logging;
+using StrmGuard.Proxy;
 
 namespace StrmGuard.Core
 {
@@ -27,6 +28,7 @@ namespace StrmGuard.Core
             public int ConsecutiveFailures;
             public long CooldownUntilTicks;
             public long TotalRequests;
+            public long TotalProxied;
             public long TotalFailures;
             public long TotalTrips;
             public string LastError = "";
@@ -149,6 +151,7 @@ namespace StrmGuard.Core
 
             var host = HostOf(options.Url);
             var state = GetState(host);
+            var proxied = OutboundProxy.ShouldProxy(options.Url);
 
             await AcquireAsync(host, state, cancellationToken).ConfigureAwait(false);
 
@@ -161,12 +164,20 @@ namespace StrmGuard.Core
                 }
 
                 Interlocked.Increment(ref state.TotalRequests);
+                if (proxied)
+                {
+                    Interlocked.Increment(ref state.TotalProxied);
+                }
+
                 lock (state.Sync)
                 {
                     state.LastRequestTicks = DateTime.UtcNow.Ticks;
                 }
 
-                var response = await http.SendAsync(options, method).ConfigureAwait(false);
+                // 出站代理只在这里分流：限速、熔断、失败计数对两条路径完全一致
+                var response = proxied
+                    ? await OutboundProxy.SendAsync(options, method, cancellationToken).ConfigureAwait(false)
+                    : await http.SendAsync(options, method).ConfigureAwait(false);
                 JudgeResponse(host, state, response);
                 return response;
             }
@@ -313,6 +324,7 @@ namespace StrmGuard.Core
                         Host = pair.Key,
                         LimitPerMinute = state.LimitPerMinute,
                         Requests = Interlocked.Read(ref state.TotalRequests),
+                        Proxied = Interlocked.Read(ref state.TotalProxied),
                         Failures = Interlocked.Read(ref state.TotalFailures),
                         BreakerTrips = Interlocked.Read(ref state.TotalTrips),
                         CooldownRemainingSeconds = remaining,
@@ -345,6 +357,8 @@ namespace StrmGuard.Core
         public string Host { get; set; }
         public int LimitPerMinute { get; set; }
         public long Requests { get; set; }
+        /// <summary>其中有多少次走了局域网出站代理（刮削/字幕专用）。</summary>
+        public long Proxied { get; set; }
         public long Failures { get; set; }
         public long BreakerTrips { get; set; }
         public long CooldownRemainingSeconds { get; set; }

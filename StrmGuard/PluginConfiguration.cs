@@ -102,6 +102,12 @@ namespace StrmGuard
         // ───────────── 刮削 ─────────────
         public string TmdbApiKey { get; set; } = "";
         public string TmdbLanguage { get; set; } = "zh-CN";
+
+        /// <summary>TMDB API 根（可指向自建反代，结尾 /3 会自动补齐）。</summary>
+        public string TmdbApiBase { get; set; } = "https://api.themoviedb.org/3";
+
+        /// <summary>TMDB 图片根（可指向自建镜像，结尾 /t/p 会自动补齐）。</summary>
+        public string TmdbImageBase { get; set; } = "https://image.tmdb.org/t/p";
         public string TmdbFallbackLanguage { get; set; } = "en-US";
         public string PosterSize { get; set; } = "w500";
         public string BackdropSize { get; set; } = "w1280";
@@ -109,7 +115,13 @@ namespace StrmGuard
         public bool DownloadImages { get; set; } = true;
         public bool OverwriteExistingNfo { get; set; } = false;
         public bool OverwriteExistingPoster { get; set; } = false;
-        public int ScrapePerMinute { get; set; } = 20;             // TMDB 限制约 50 req/s，这里保守
+        public int ScrapePerMinute { get; set; } = 20;
+
+        /// <summary>每轮最多刮多少条。0/负数按 200 处理；首次全库回填可临时调大（如 800）。</summary>
+        public int ScrapeMaxPerRun { get; set; } = 200;             // TMDB 限制约 50 req/s，这里保守
+
+        /// <summary>本地已有 NFO 的条目直接跳过，不重复刮（换库/搬目录后也不会整库重刮）。</summary>
+        public bool ScrapeSkipLocalNfo { get; set; } = true;
 
         // ───────────── 多源刮削（v0.3）─────────────
         /// <summary>豆瓣：补中文简介/评分（无官方 API，走站点公开端点，可能偶发失败）。</summary>
@@ -128,11 +140,22 @@ namespace StrmGuard
         /// <summary>下载 clearlogo.png（Emby 详情页左侧透明标题图）。</summary>
         public bool WriteClearlogo { get; set; } = true;
 
-        // ───────────── 局域网代理（v0.3）─────────────
+        // ───────────── 出站代理（0.1.14 起：只给插件访问外网用，不参与播放）─────────────
         /// <summary>
-        /// 开启后插件提供带签名的代理地址：客户端只看到 Emby 地址，插件每次播放重新读 strm 拿最新直链。
-        /// 只对库里真实存在的 strm 路径发链接，不能代理任意 URL。
+        /// 开关：插件自己去访问 TMDB / OpenSubtitles / OMDb / Fanart / 豆瓣 时是否借出站代理。
+        /// **与播放无关** —— 播放地址永远是 strm 里的原始直链，插件不改写、不代理。
         /// </summary>
+        public bool OutboundProxyEnabled { get; set; } = false;
+        /// <summary>代理地址，例如 http://192.168.0.111:20171（clash/v2ray 的 mixed 端口用 http:// 前缀即可）。</summary>
+        public string OutboundProxyUrl { get; set; } = "";
+        /// <summary>生效方式：whitelist=只走下面列出的域名（推荐）；all=除内网外全走。</summary>
+        public string OutboundProxyMode { get; set; } = "whitelist";
+        /// <summary>走代理的域名，逗号分隔，按后缀匹配。</summary>
+        public string OutboundProxyHosts { get; set; } =
+            "api.themoviedb.org,image.tmdb.org,api.opensubtitles.com,opensubtitles.com,www.omdbapi.com,webservice.fanart.tv,api.douban.com,movie.douban.com,douban.com";
+
+        // ───────────── 旧「局域网播放代理」字段（已停用，仅保留 XML 兼容）─────────────
+        /// <summary>已停用：插件不再接管播放地址。字段保留只为老配置文件能正常反序列化。</summary>
         public bool EnableLanProxy { get; set; } = false;
         /// <summary>代理地址前缀，例如 http://192.168.1.10:8096 。留空则用 Emby 自己的 ServerConfiguration 里的地址。</summary>
         public string ProxyBaseUrl { get; set; } = "";

@@ -14,8 +14,37 @@ namespace StrmGuard.Scrape
     /// <summary>TMDB v3 客户端。所有请求都经过风控闸门。</summary>
     public sealed class TmdbClient
     {
-        private const string BaseUrl = "https://api.themoviedb.org/3";
-        private const string ImageBase = "https://image.tmdb.org/t/p/";
+        /// <summary>TMDB API 根。默认官方，允许指向自建反代（结尾 /3 自动补齐）。</summary>
+        private static string BaseUrl
+        {
+            get
+            {
+                var b = Plugin.Settings.TmdbApiBase;
+                if (string.IsNullOrWhiteSpace(b))
+                {
+                    b = "https://api.themoviedb.org/3";
+                }
+
+                b = b.Trim().TrimEnd('/');
+                return b.EndsWith("/3", StringComparison.Ordinal) ? b : b + "/3";
+            }
+        }
+
+        /// <summary>TMDB 图片根。默认官方 CDN，允许指向自建镜像（结尾 /t/p 自动补齐）。</summary>
+        private static string ImageBase
+        {
+            get
+            {
+                var b = Plugin.Settings.TmdbImageBase;
+                if (string.IsNullOrWhiteSpace(b))
+                {
+                    b = "https://image.tmdb.org/t/p";
+                }
+
+                b = b.Trim().TrimEnd('/');
+                return b.EndsWith("/t/p", StringComparison.Ordinal) ? b : b + "/t/p";
+            }
+        }
 
         private readonly IHttpClient _http;
         private readonly IJsonSerializer _json;
@@ -42,7 +71,7 @@ namespace StrmGuard.Scrape
                 return path;
             }
 
-            return ImageBase + (string.IsNullOrWhiteSpace(size) ? "original" : size) + "/" + path.TrimStart('/');
+            return ImageBase + "/" + (string.IsNullOrWhiteSpace(size) ? "original" : size) + "/" + path.TrimStart('/');
         }
 
         public async Task<List<TmdbSearchItem>> SearchMovieAsync(string query, int? year, string language, CancellationToken cancellationToken)

@@ -2,7 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using MediaBrowser.Common.Configuration;
+using MediaBrowser.Common.Net;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
@@ -81,6 +86,16 @@ namespace StrmGuard.Api
         public string Path { get; set; }
     }
 
+    [Route("/StrmGuard/OpenSub/Test", "POST", Summary = "测试 OpenSubtitles Api-Key 是否可用（走当前出站代理）")]
+    public class TestStrmGuardOpenSub : IReturn<object>
+    {
+        /// <summary>可选：不为空则测这一把 key，否则测已保存的。</summary>
+        public string ApiKey { get; set; }
+
+        /// <summary>可选：为 true 时顺便用已保存的账号密码换一次 token。</summary>
+        public bool TestLogin { get; set; }
+    }
+
     [Route("/StrmGuard/Libraries", "GET", Summary = "列出所有媒体库及其当前关键设置")]
     public class GetStrmGuardLibraries : IReturn<object>
     {
@@ -96,7 +111,7 @@ namespace StrmGuard.Api
     [Route("/StrmGuard/Libraries/Apply", "POST", Summary = "批量修改媒体库设置（实时监控/字幕语言/TMDB/原生多版本合并）")]
     public class ApplyStrmGuardLibraryOptions : IReturn<object>
     {
-        /// <summary>分号分隔的库 ItemId；留空 = 作用到当前已保存的范围（范围也空则全部库）。</summary>
+        /// <summary>【已停用】0.1.14 起批量设置只作用于已保存的范围，这个字段传什么都不生效。</summary>
         public string Ids { get; set; }
 
         public bool? RealtimeMonitor { get; set; }
@@ -106,6 +121,49 @@ namespace StrmGuard.Api
         /// <summary>字幕下载语言，逗号分隔；支持 zh-cn / chi / eng 这类写法，内部归一成三字母码。</summary>
         public string SubtitleLanguages { get; set; }
         public string PreferredMetadataLanguage { get; set; }
+    }
+
+    [Route("/StrmGuard/Version", "GET", Summary = "插件版本与 GitHub 最新 Release 检查")]
+    public class GetStrmGuardVersion : IReturn<object>
+    {
+        /// <summary>为 true 时不去请求 GitHub，只返回本地版本与仓库地址。</summary>
+        public bool Local { get; set; }
+    }
+
+    [Route("/StrmGuard/Proxy/Test", "POST", Summary = "测试出站代理链路（默认打 TMDB 配置接口）")]
+    public class TestStrmGuardProxy : IReturn<object>
+    {
+        /// <summary>可选：要探测的地址，留空用 https://api.themoviedb.org/3/configuration。</summary>
+        public string Url { get; set; }
+
+        /// <summary>可选：临时指定代理地址；留空用已保存的。传 "direct" 表示强制直连。</summary>
+        public string ProxyUrl { get; set; }
+    }
+
+    [Route("/StrmGuard/Fetchers", "GET", Summary = "读取某一类型（Movie/Series）的抓取器顺序")]
+    public class GetStrmGuardFetchers : IReturn<object>
+    {
+        /// <summary>Movie 或 Series（也接受 movies / tvshows 这类 collectionType 写法）。</summary>
+        public string Type { get; set; }
+    }
+
+    [Route("/StrmGuard/Fetchers/Order", "POST", Summary = "把抓取器顺序写到范围内所有同类库")]
+    public class SetStrmGuardFetcherOrder : IReturn<object>
+    {
+        public string Type { get; set; }
+
+        /// <summary>分号分隔的抓取器 id，按想要的先后顺序排列。</summary>
+        public string Order { get; set; }
+    }
+
+    [Route("/StrmGuard/Libraries/MultiVersion", "POST", Summary = "按类型（电影/电视剧）开关「同库内按元数据合并多版本」")]
+    public class ApplyStrmGuardMultiVersion : IReturn<object>
+    {
+        /// <summary>电影库（collectionType=movies）；null = 不改。</summary>
+        public bool? Movies { get; set; }
+
+        /// <summary>剧集库（collectionType=tvshows）；null = 不改。</summary>
+        public bool? Tv { get; set; }
     }
 
     /// <summary>
@@ -119,19 +177,22 @@ namespace StrmGuard.Api
         private readonly IServerConfigurationManager _configManager;
         private readonly IApplicationPaths _appPaths;
         private readonly ILibraryManager _libraryManager;
+        private readonly IHttpClient _httpClient;
 
         public StrmGuardService(
             ILogger logger,
             ITaskManager taskManager,
             IServerConfigurationManager configManager,
             IApplicationPaths appPaths,
-            ILibraryManager libraryManager)
+            ILibraryManager libraryManager,
+            IHttpClient httpClient)
         {
             _logger = logger;
             _taskManager = taskManager;
             _configManager = configManager;
             _appPaths = appPaths;
             _libraryManager = libraryManager;
+            _httpClient = httpClient;
         }
 
         public object Get(GetStrmGuardStatus request)
@@ -179,6 +240,14 @@ namespace StrmGuard.Api
                     subtitled = records.Count(r => r.LastSubtitleUtcTicks > 0)
                 },
                 hosts = runtime.Governor.Snapshot(),
+                outboundProxy = new
+                {
+                    enabled = cfg.OutboundProxyEnabled,
+                    url = cfg.OutboundProxyUrl,
+                    mode = cfg.OutboundProxyMode,
+                    hosts = cfg.OutboundProxyHosts,
+                    configured = Proxy.OutboundProxy.Configured
+                },
                 tasks = _taskManager.ScheduledTasks
                     .Where(t => string.Equals(t.Category, "STRM Guard", StringComparison.OrdinalIgnoreCase))
                     .Select(t => new
@@ -336,63 +405,22 @@ namespace StrmGuard.Api
         }
 
         /// <summary>
-        /// 局域网代理入口。**这个路由不能要求 Emby 鉴权**——播放器不会带 api_key，
-        /// 安全性完全由签名（路径 + 过期时间 + 密钥）承担，所以它只能代理"库里真实存在的 strm"。
+        /// 【已停用】原局域网播放代理入口。
+        /// 0.1.14 起插件不再接管播放链路：播放地址始终是 strm 里的原始直链，
+        /// 局域网代理只用于插件自己去刮削/取字幕的出站请求（见 OutboundProxy）。
+        /// 这里保留路由只为让旧客户端拿到明确的 410，而不是 404 让人以为插件坏了。
         /// </summary>
         public object Get(ProxyPlayRequest request)
         {
-            var cfg = Plugin.Settings;
-            var runtime = StrmGuardRuntime.Current;
-            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
-
-            if (!cfg.EnableLanProxy)
+            _logger.Warn("STRM Guard: 收到已停用的播放代理请求，返回 410（播放代理 0.1.14 起不再提供）");
+            var response = request == null || request.Request == null ? null : request.Request.Response;
+            if (response != null)
             {
-                return Forbid(request, "代理未开启");
+                response.StatusCode = 410;
+                response.ContentType = "text/plain; charset=utf-8";
             }
 
-            string path;
-            string error;
-            var secret = ProxyLink.EnsureSecret(cfg);
-            if (!ProxyLink.Verify(request.p, request.e, request.k, secret, out path, out error))
-            {
-                return Forbid(request, error);
-            }
-
-            if (string.IsNullOrWhiteSpace(path) ||
-                !path.EndsWith(".strm", StringComparison.OrdinalIgnoreCase) ||
-                !File.Exists(path))
-            {
-                return Forbid(request, "路径无效");
-            }
-
-            var target = StrmFile.ReadTarget(path);
-            if (string.IsNullOrWhiteSpace(target) || !target.StartsWith("http", StringComparison.OrdinalIgnoreCase))
-            {
-                return Forbid(request, "strm 目标无效");
-            }
-
-            var record = runtime.State.GetOrAdd(path);
-            record.Target = target;
-            record.LastProxyUtcTicks = StrmRecord.Now;
-            runtime.State.Save();
-
-            _logger.Info("STRM Guard: 代理播放 {0} -> {1}", path, target);
-
-            var response = request.Request == null ? null : request.Request.Response;
-            if (response == null)
-            {
-                return new { ok = false, message = "无法获取响应上下文" };
-            }
-
-            if (cfg.ProxyUseRedirect)
-            {
-                response.Redirect(target);
-                return null;
-            }
-
-            response.StatusCode = 200;
-            response.ContentType = "text/plain; charset=utf-8";
-            return target;
+            return null;
         }
 
         private object Forbid(ProxyPlayRequest request, string reason)
@@ -410,48 +438,14 @@ namespace StrmGuard.Api
 
         public object Post(CreateStrmGuardProxyLink request)
         {
-            var cfg = Plugin.Settings;
-            if (!cfg.EnableLanProxy)
-            {
-                return new { ok = false, message = "先在插件设置里开启「局域网代理」" };
-            }
-
-            var path = request == null ? null : request.Path;
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-            {
-                return new { ok = false, message = "路径不存在：" + path };
-            }
-
-            var baseUrl = ProxyLink.ResolveBaseUrl(cfg);
-            if (string.IsNullOrWhiteSpace(baseUrl) && request.Request != null)
-            {
-                baseUrl = GuessBaseUrl(request.Request.AbsoluteUri);
-
-                // 记住这次请求看到的地址：之后播放时（没有请求上下文）就能直接拿来拼代理地址
-                if (!string.IsNullOrWhiteSpace(baseUrl))
-                {
-                    ProxyLink.LastKnownBaseUrl = baseUrl;
-                    _logger.Info("STRM Guard: 记住本机地址 {0}（建议在设置里把 ProxyBaseUrl 写死）", baseUrl);
-                }
-            }
-
-            if (string.IsNullOrWhiteSpace(baseUrl))
-            {
-                return new { ok = false, message = "请先填 ProxyBaseUrl，例如 http://192.168.1.10:8096" };
-            }
-
-            var secret = ProxyLink.EnsureSecret(cfg);
-            var url = ProxyLink.BuildUrl(baseUrl, path, secret, cfg.ProxyLinkTtlMinutes);
-
             return new
             {
-                ok = !string.IsNullOrWhiteSpace(url),
-                url,
-                expireMinutes = cfg.ProxyLinkTtlMinutes,
-                target = StrmFile.ReadTarget(path),
-                message = string.IsNullOrWhiteSpace(url) ? "生成失败" : "链接在有效期内可重复使用"
+                ok = false,
+                url = "",
+                message = "播放代理已停用（0.1.14）。插件不再改写播放地址；局域网代理现在只用于刮削/字幕的出站请求，在「服务端 → 出站代理」里配置。"
             };
         }
+
 
         /// <summary>从请求地址推 base：http://host:port/StrmGuard/Proxy/Link → http://host:port</summary>
         private static string GuessBaseUrl(string absoluteUri)
@@ -480,6 +474,307 @@ namespace StrmGuard.Api
                 scopeMode = LibraryScope.ParseIds(cfg).Length == 0 ? "all" : "selected",
                 scope = LibraryScope.ParseIds(cfg),
                 libraries
+            };
+        }
+
+        /// <summary>
+        /// 版本信息 + GitHub 最新 Release。只要开了出站代理就强制经代理（不看域名白名单），
+        /// 免得为了查一次更新去改白名单；代理关着就直连，失败也只提示、不影响页面。
+        /// </summary>
+        public async Task<object> Get(GetStrmGuardVersion request)
+        {
+            const string repo = "https://github.com/tgszy/StrmGuard";
+            const string latestApi = "https://api.github.com/repos/tgszy/StrmGuard/releases/latest";
+
+            var asm = typeof(StrmGuardService).Assembly;
+            var current = asm.GetName().Version == null ? "0.0.0.0" : asm.GetName().Version.ToString();
+
+            string latest = null;
+            var hasUpdate = false;
+            var reachable = false;
+            var proxied = false;
+            string message;
+
+            if (request != null && request.Local)
+            {
+                return new { ok = true, version = current, repo, latest, hasUpdate, checkedAt = "" };
+            }
+
+            var runtime = StrmGuardRuntime.Current;
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
+
+            var options = new HttpRequestOptions
+            {
+                Url = latestApi,
+                TimeoutMs = 15000,
+                UserAgent = "STRM Guard v" + current,
+                AcceptHeader = "application/vnd.github+json",
+                EnableHttpCompression = true
+            };
+            options.RequestHeaders["Accept"] = "application/vnd.github+json";
+
+            var status = 0;
+            string body = null;
+            string error = null;
+
+            // 版本检查一律按「出站代理开关」走：不参与白名单判断。
+            // 理由：白名单是给刮削源用的，用户没必要为了查一次更新去改名单。
+            var versionCfg = Plugin.Settings;
+            var forceProxy = versionCfg != null && versionCfg.OutboundProxyEnabled &&
+                             !string.IsNullOrWhiteSpace(versionCfg.OutboundProxyUrl);
+
+            try
+            {
+                var response = forceProxy
+                    ? await OutboundProxy.SendAsync(options, "GET", CancellationToken.None).ConfigureAwait(false)
+                    : await runtime.Governor.SendAsync(_httpClient, options, "GET", CancellationToken.None).ConfigureAwait(false);
+
+                using (response)
+                {
+                    if (response != null)
+                    {
+                        status = (int)response.StatusCode;
+                        if (response.Content != null)
+                        {
+                            using (var reader = new StreamReader(response.Content, Encoding.UTF8))
+                            {
+                                body = await reader.ReadToEndAsync().ConfigureAwait(false);
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+            }
+
+            proxied = forceProxy;
+
+            if (error == null && status == 200 && !string.IsNullOrWhiteSpace(body))
+            {
+                try
+                {
+                    var root = JsonLite.Parse(body);
+                    var tag = JsonLite.GetString(root, "tag_name");
+                    if (!string.IsNullOrWhiteSpace(tag))
+                    {
+                        latest = tag.Trim().TrimStart('v', 'V');
+                        reachable = true;
+                        hasUpdate = CompareVersion(latest, current) > 0;
+                    }
+                }
+                catch
+                {
+                    // 解析失败就当作没查到，不弹错误
+                }
+            }
+
+            // 仓库只打了 tag、没发 Release 时 /releases/latest 会 404，退回 tags 列表取第一个
+            if (!reachable && error == null && (status == 404 || status == 403))
+            {
+                var tagsOptions = new HttpRequestOptions
+                {
+                    Url = "https://api.github.com/repos/tgszy/StrmGuard/tags?per_page=5",
+                    TimeoutMs = 15000,
+                    UserAgent = "STRM Guard v" + current,
+                    AcceptHeader = "application/vnd.github+json",
+                    EnableHttpCompression = true
+                };
+                tagsOptions.RequestHeaders["Accept"] = "application/vnd.github+json";
+
+                try
+                {
+                    var tagsResponse = forceProxy
+                        ? await OutboundProxy.SendAsync(tagsOptions, "GET", CancellationToken.None).ConfigureAwait(false)
+                        : await runtime.Governor.SendAsync(_httpClient, tagsOptions, "GET", CancellationToken.None).ConfigureAwait(false);
+
+                    using (tagsResponse)
+                    {
+                        if (tagsResponse != null)
+                        {
+                            status = (int)tagsResponse.StatusCode;
+                            if (tagsResponse.Content != null)
+                            {
+                                using (var reader = new StreamReader(tagsResponse.Content, Encoding.UTF8))
+                                {
+                                    var tagsBody = await reader.ReadToEndAsync().ConfigureAwait(false);
+                                    var list = JsonLite.AsArray(JsonLite.Parse(tagsBody));
+                                    if (list != null && list.Count > 0)
+                                    {
+                                        var tag = JsonLite.GetString(list[0], "name");
+                                        if (!string.IsNullOrWhiteSpace(tag))
+                                        {
+                                            latest = tag.Trim().TrimStart('v', 'V');
+                                            reachable = true;
+                                            hasUpdate = CompareVersion(latest, current) > 0;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    error = ex.Message;
+                }
+            }
+
+            if (reachable)
+            {
+                message = hasUpdate
+                    ? "有新版本 " + latest + "（当前 " + current + "）"
+                    : "已是最新版本（当前 " + current + "）";
+            }
+            else if (error != null)
+            {
+                message = "查不到最新版本：" + error + "｜确认「出站代理」地址与开关（版本检查只走代理，不看域名白名单）";
+            }
+            else
+            {
+                message = "查不到最新版本：GitHub 返回 HTTP " + status + "｜确认「出站代理」地址与开关（版本检查只走代理，不看域名白名单）";
+            }
+
+            _logger.Info("STRM Guard: 版本检查 当前 {0} 最新 {1}（{2}）", current, latest ?? "-", message);
+
+            return new
+            {
+                ok = reachable,
+                version = current,
+                repo,
+                latest,
+                hasUpdate,
+                proxied,
+                status,
+                message,
+                checkedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+            };
+        }
+
+        private static int CompareVersion(string a, string b)
+        {
+            var pa = (a ?? "").Split(new[] { '.' }, StringSplitOptions.RemoveEmptyEntries);
+            var pb = (b ?? "").Split(new[] { '.' }, StringSplitOptions.RemoveEmptyEntries);
+
+            for (var i = 0; i < Math.Max(pa.Length, pb.Length); i++)
+            {
+                var x = i < pa.Length && int.TryParse(pa[i], out var xi) ? xi : 0;
+                var y = i < pb.Length && int.TryParse(pb[i], out var yi) ? yi : 0;
+                if (x != y)
+                {
+                    return x > y ? 1 : -1;
+                }
+            }
+
+            return 0;
+        }
+
+        /// <summary>
+        /// 测出站代理：按当前（或传入的）代理地址请求一次目标站。
+        /// 返回「经代理 / 直连」「HTTP 状态」「耗时」——HTTP 4xx 也算链路通，只有连接失败才是不可用。
+        /// </summary>
+        public async Task<object> Post(TestStrmGuardProxy request)
+        {
+            var cfg = Plugin.Settings;
+            var url = request == null ? "" : (request.Url ?? "").Trim();
+            var forced = request == null ? "" : (request.ProxyUrl ?? "").Trim();
+
+            if (url.Length == 0)
+            {
+                url = "https://api.themoviedb.org/3/configuration";
+            }
+
+            if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                url = "https://" + url;
+            }
+
+            var proxyUrl = string.IsNullOrWhiteSpace(forced) ? (cfg.OutboundProxyUrl ?? "").Trim() : forced;
+            var direct = string.Equals(proxyUrl, "direct", StringComparison.OrdinalIgnoreCase);
+
+            if (!direct && string.IsNullOrWhiteSpace(proxyUrl))
+            {
+                return new
+                {
+                    ok = false,
+                    available = false,
+                    url,
+                    proxyUrl = "",
+                    proxied = false,
+                    status = 0,
+                    elapsedMs = 0,
+                    message = "不可用：还没填代理地址（形如 http://192.168.0.111:20171）"
+                };
+            }
+
+            // 这里的语义是「就测这个代理」，所以不走白名单判断：
+            // 指定的地址能通才说明代理本身没问题；白名单配错属于另一码事（首页说明里写了）。
+            var proxied = !direct;
+
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var status = 0;
+            string error = null;
+
+            try
+            {
+                var client = OutboundProxy.GetClient(direct ? "" : proxyUrl);
+                using (var req = new HttpRequestMessage(HttpMethod.Get, url))
+                {
+                    req.Headers.TryAddWithoutValidation("User-Agent", "STRM Guard Proxy Test");
+                    req.Headers.TryAddWithoutValidation("Accept", "application/json");
+
+                    using (var timeoutCts = new CancellationTokenSource(15000))
+                    using (var response = await client.SendAsync(req, timeoutCts.Token).ConfigureAwait(false))
+                    {
+                        if (response != null)
+                        {
+                            status = (int)response.StatusCode;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+            }
+
+            watch.Stop();
+            var elapsed = watch.ElapsedMilliseconds;
+
+            var via = direct ? "强制直连" : "经代理 " + proxyUrl;
+
+            string message;
+            var ok = false;
+
+            if (error != null)
+            {
+                message = "不可用：" + via + "，连接失败 - " + error;
+            }
+            else if (status == 0)
+            {
+                message = "不可用：" + via + "，没有拿到 HTTP 响应";
+            }
+            else
+            {
+                ok = true;
+                message = (status >= 200 && status < 400 ? "可用：" : "链路可达（站点返回 " + status + "）：") +
+                          via + "，" + elapsed + " ms";
+            }
+
+            _logger.Info("STRM Guard: 代理测试 {0} → {1}（{2}）", url, status, message);
+
+            return new
+            {
+                ok,
+                available = ok,
+                url,
+                proxyUrl,
+                proxied,
+                status,
+                elapsedMs = elapsed,
+                message
             };
         }
 
@@ -524,6 +819,276 @@ namespace StrmGuard.Api
             };
         }
 
+        /// <summary>
+        /// 测 OpenSubtitles Api-Key。用 /infos/user：200 = key 有效（还能看到当天剩余下载数），401 = key 无效。
+        /// 请求走 Governor，所以会套用「服务端 → 出站代理」的域名白名单。
+        /// </summary>
+        public async Task<object> Post(TestStrmGuardOpenSub request)
+        {
+            var cfg = Plugin.Settings;
+            var key = request != null && !string.IsNullOrWhiteSpace(request.ApiKey)
+                ? request.ApiKey.Trim()
+                : (cfg.OpenSubtitlesApiKey ?? "").Trim();
+
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                return new
+                {
+                    ok = false,
+                    available = false,
+                    message = "不可用：还没有 Api-Key。登录 opensubtitles.com → API Consumers（/en/consumers）→ NEW CONSUMER 生成后填进来"
+                };
+            }
+
+            var runtime = StrmGuardRuntime.Current;
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
+
+            var options = new HttpRequestOptions
+            {
+                Url = "https://api.opensubtitles.com/api/v1/infos/user",
+                TimeoutMs = 20000,
+                UserAgent = "STRM Guard v0.1.15",
+                AcceptHeader = "application/json",
+                EnableHttpCompression = true
+            };
+            options.RequestHeaders["Api-Key"] = key;
+            options.RequestHeaders["Accept"] = "application/json";
+
+            string body = null;
+            var status = 0;
+            string error = null;
+
+            try
+            {
+                using (var response = await runtime.Governor
+                    .SendAsync(_httpClient, options, "GET", CancellationToken.None).ConfigureAwait(false))
+                {
+                    if (response != null)
+                    {
+                        status = (int)response.StatusCode;
+                        if (response.Content != null)
+                        {
+                            using (var reader = new StreamReader(response.Content, Encoding.UTF8))
+                            {
+                                body = await reader.ReadToEndAsync().ConfigureAwait(false);
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+            }
+
+            if (error != null)
+            {
+                _logger.Warn("STRM Guard: OpenSubtitles 探测失败 - {0}", error);
+                return new { ok = false, available = false, status, message = "不可用：请求失败 - " + error };
+            }
+
+            var proxied = Proxy.OutboundProxy.ShouldProxy(options.Url);
+
+            if (status == 200)
+            {
+                var detail = ParseInfoUser(body);
+                _logger.Info("STRM Guard: OpenSubtitles Api-Key 可用（剩余下载 {0}）", detail);
+                return new
+                {
+                    ok = true,
+                    available = true,
+                    status,
+                    proxied,
+                    message = "可用：" + detail
+                };
+            }
+
+            var snippet = string.IsNullOrWhiteSpace(body)
+                ? ""
+                : body.Length > 180 ? body.Substring(0, 180) + "…" : body;
+
+            var hint = status == 401
+                ? "Api-Key 无效或已被删除"
+                : status == 403
+                    ? "被拒绝：多半没登录或配额用尽"
+                    : status == 406
+                        ? "缺少合法 User-Agent（插件已自带，检查是否被中间层改写）"
+                        : "HTTP " + status;
+
+            _logger.Warn("STRM Guard: OpenSubtitles Api-Key 不可用 - {0} {1}", hint, snippet);
+            return new
+            {
+                ok = false,
+                available = false,
+                status,
+                proxied,
+                message = "不可用：" + hint + (snippet.Length == 0 ? "" : "｜返回：" + snippet)
+            };
+        }
+
+        private static string ParseInfoUser(string body)
+        {
+            if (string.IsNullOrWhiteSpace(body))
+            {
+                return "返回空内容（key 有效但没有资料）";
+            }
+
+            try
+            {
+                var data = JsonLite.GetObject(body, "data");
+                if (data == null)
+                {
+                    return "Api-Key 有效";
+                }
+
+                var parts = new List<string>();
+                var uid = JsonLite.GetInt(data, "user_id");
+                var level = JsonLite.GetString(data, "level");
+                var remaining = JsonLite.GetInt(data, "remaining_downloads");
+                var allowed = JsonLite.GetInt(data, "allowed_downloads");
+
+                if (uid.HasValue)
+                {
+                    parts.Add("用户 " + uid.Value);
+                }
+
+                if (!string.IsNullOrWhiteSpace(level))
+                {
+                    parts.Add("等级 " + level);
+                }
+
+                if (remaining.HasValue)
+                {
+                    parts.Add("今日剩余 " + remaining.Value + " 条");
+                }
+                else if (allowed.HasValue)
+                {
+                    parts.Add("今日配额 " + allowed.Value + " 条");
+                }
+
+                return parts.Count == 0 ? "Api-Key 有效" : string.Join("，", parts);
+            }
+            catch
+            {
+                return "Api-Key 有效（返回内容无法解析）";
+            }
+        }
+
+        public object Get(GetStrmGuardFetchers request)
+        {
+            var type = LibraryOptionsService.EmbyTypeOf(request == null ? null : request.Type);
+            if (type == null)
+            {
+                return new { ok = false, message = "Type 只能是 Movie / Series（或 movies / tvshows）" };
+            }
+
+            string sample;
+            var fetchers = LibraryOptionsService.ReadFetchers(_libraryManager, type, out sample);
+
+            return new
+            {
+                ok = true,
+                type,
+                sampleLibrary = sample,
+                fetchers,
+                order = fetchers,
+                message = fetchers.Length == 0
+                    ? "没读到抓取器：先给这个类型的库配一次抓取器，或该库还没扫描"
+                    : "样本库：" + sample
+            };
+        }
+
+        public object Post(SetStrmGuardFetcherOrder request)
+        {
+            var type = LibraryOptionsService.EmbyTypeOf(request == null ? null : request.Type);
+            if (type == null)
+            {
+                return new { ok = false, message = "Type 只能是 Movie / Series（或 movies / tvshows）" };
+            }
+
+            var order = (request.Order ?? "")
+                .Split(new[] { ';', ',' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(s => s.Trim())
+                .Where(s => s.Length > 0)
+                .ToArray();
+
+            if (order.Length == 0)
+            {
+                return new { ok = false, message = "Order 为空，没有要写的顺序" };
+            }
+
+            var ids = LibraryScope.ParseIds(Plugin.Settings).ToList();
+            var errors = new List<string>();
+            var changes = LibraryOptionsService.ApplyFetcherOrder(_libraryManager, ids, type, order, errors);
+
+            foreach (var c in changes) { _logger.Info("STRM Guard: 抓取器排序 - {0}", c); }
+            foreach (var e in errors) { _logger.Warn("STRM Guard: 抓取器排序失败 - {0}", e); }
+
+            return new
+            {
+                ok = errors.Count == 0,
+                type,
+                order,
+                changed = changes,
+                errors,
+                message = changes.Count == 0
+                    ? ("没有可写的库（该类型在治理范围内没有可写库）" + (errors.Count == 0 ? "" : "；失败 " + errors.Count + " 条"))
+                    : "已重排 " + changes.Count + " 个库的 " + type + " 抓取器"
+            };
+        }
+
+        /// <summary>电影 / 电视剧分开开关「同库内按元数据合并多版本」——对应神医助手的合并方案。</summary>
+        public object Post(ApplyStrmGuardMultiVersion request)
+        {
+            if (request == null || (!request.Movies.HasValue && !request.Tv.HasValue))
+            {
+                return new { ok = false, message = "Movie / Tv 至少给一个值" };
+            }
+
+            var ids = LibraryScope.ParseIds(Plugin.Settings).ToList();
+            var folders = LibraryScope.SafeFolders(_libraryManager)
+                .Where(f => ids.Count == 0 || ids.Contains(LibraryScope.IdOf(f) ?? "", StringComparer.OrdinalIgnoreCase))
+                .ToList();
+
+            var changes = new List<string>();
+            var errors = new List<string>();
+            var touchedNames = new List<string>();
+
+            if (request.Movies.HasValue)
+            {
+                var movieIds = folders.Where(f => LibraryOptionsService.EmbyTypeOf(f.CollectionType) == "Movie")
+                    .Select(LibraryScope.IdOf).ToList();
+                touchedNames.AddRange(folders.Where(f => LibraryOptionsService.EmbyTypeOf(f.CollectionType) == "Movie")
+                    .Select(f => f.Name));
+                changes.AddRange(LibraryOptionsService.Apply(_libraryManager, movieIds,
+                    new LibraryPatch { MultiVersionByMetadata = request.Movies.Value }, errors));
+            }
+
+            if (request.Tv.HasValue)
+            {
+                var tvIds = folders.Where(f => LibraryOptionsService.EmbyTypeOf(f.CollectionType) == "Series")
+                    .Select(LibraryScope.IdOf).ToList();
+                touchedNames.AddRange(folders.Where(f => LibraryOptionsService.EmbyTypeOf(f.CollectionType) == "Series")
+                    .Select(f => f.Name));
+                changes.AddRange(LibraryOptionsService.Apply(_libraryManager, tvIds,
+                    new LibraryPatch { MultiVersionByMetadata = request.Tv.Value }, errors));
+            }
+
+            foreach (var c in changes) { _logger.Info("STRM Guard: 多版本合并 - {0}", c); }
+            foreach (var e in errors) { _logger.Warn("STRM Guard: 多版本合并失败 - {0}", e); }
+
+            return new
+            {
+                ok = errors.Count == 0,
+                changed = changes,
+                errors,
+                targets = touchedNames,
+                message = changes.Count == 0
+                    ? (touchedNames.Count == 0 ? "治理范围内没有电影/剧集库" : "范围内的电影/剧集库本来就是所选值")
+                    : "已写入 " + changes.Count + " 处"
+            };
+        }
+
         public object Post(ApplyStrmGuardLibraryOptions request)
         {
             if (request == null)
@@ -531,11 +1096,18 @@ namespace StrmGuard.Api
                 return new { ok = false, message = "缺少参数" };
             }
 
-            // 没传 Ids 就用已保存的范围；范围也空 = 全部库
-            var ids = string.IsNullOrWhiteSpace(request.Ids)
-                ? LibraryScope.ParseIds(Plugin.Settings).ToList()
-                : request.Ids.Split(new[] { ',', ';', '|', ' ', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries)
-                    .Select(s => s.Trim()).Where(s => s.Length > 0).ToList();
+            // 【0.1.14】范围是唯一真相：批量设置只作用于「已保存的媒体库范围」。
+            // request.Ids 已停用，传了也不看（范围内核在 LibraryScope，与跑任务的筛选是同一份数据）。
+            // 范围为空 = 全部库（与「治理范围」面板的语义完全一致）。
+            var ids = LibraryScope.ParseIds(Plugin.Settings).ToList();
+
+            var targets = LibraryScope.SafeFolders(_libraryManager)
+                .Where(f => ids.Count == 0 ||
+                            ids.Contains(LibraryScope.IdOf(f) ?? "", StringComparer.OrdinalIgnoreCase) ||
+                            ids.Contains(f.Name ?? "", StringComparer.OrdinalIgnoreCase))
+                .Select(f => f.Name)
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .ToList();
 
             var patch = new LibraryPatch
             {
@@ -561,6 +1133,12 @@ namespace StrmGuard.Api
             var errors = new List<string>();
             var changes = LibraryOptionsService.Apply(_libraryManager, ids, patch, errors);
 
+            var scopeText = ids.Count == 0
+                ? "全部 " + targets.Count + " 个库"
+                : targets.Count + " 个库（" + string.Join("、", targets) + "）";
+
+            _logger.Info("STRM Guard: 批量库设置作用对象 = {0}", scopeText);
+
             foreach (var change in changes)
             {
                 _logger.Info("STRM Guard: 媒体库设置 - {0}", change);
@@ -582,13 +1160,19 @@ namespace StrmGuard.Api
                 ok = errors.Count == 0,
                 changed = changes,
                 errors,
-                message = changes.Count == 0
-                    ? (errors.Count == 0 ? "所选项目本来就是这些值，无需改动" : "没改动成功，看 errors")
-                    : "已写入 " + changes.Count + " 个库"
+                targets,
+                scopeMode = ids.Count == 0 ? "all" : "selected",
+                message = (targets.Count == 0
+                    ? "当前范围的库里没有可写的（全只读或范围指向的库已被删）"
+                    : changes.Count == 0
+                        ? (errors.Count == 0 ? "范围内 " + targets.Count + " 个库本来就是所选值，无需改动" : "没改动成功，看 errors")
+                        : "已写入 " + changes.Count + " 处（对象：" + scopeText + "）") +
+                    (errors.Count == 0 ? "" : "；失败 " + errors.Count + " 条")
             };
         }
 
-        public object Post(ResetStrmGuardState request)        {
+        public object Post(ResetStrmGuardState request)
+        {
             var what = request == null || string.IsNullOrWhiteSpace(request.What)
                 ? "breakers"
                 : request.What.Trim().ToLowerInvariant();

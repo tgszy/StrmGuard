@@ -283,6 +283,167 @@ namespace StrmGuard.Tuning
             return changes;
         }
 
+        // ────────────────────────── 抓取器排序 ──────────────────────────
+
+        /// <summary>把 collectionType（movies/tvshows）换算成 Emby 的 TypeOptions.Type（Movie/Series）。</summary>
+        public static string EmbyTypeOf(string collectionType)
+        {
+            var v = (collectionType ?? "").Trim().ToLowerInvariant();
+            if (v == "movies" || v == "movie") { return "Movie"; }
+            if (v == "tvshows" || v == "tvshow" || v == "series") { return "Series"; }
+            return null;
+        }
+
+        /// <summary>
+        /// 读某一类（Movie / Series）的抓取器顺序。取范围内第一个配了抓取器的库做样本——
+        /// 抓取器顺序是「库级」设置，同一台机器的同类库通常一致。
+        /// </summary>
+        public static string[] ReadFetchers(ILibraryManager libraryManager, string embyType, out string sampleLibrary)
+        {
+            sampleLibrary = "";
+
+            foreach (var folder in LibraryScope.SafeFolders(libraryManager))
+            {
+                if (!string.Equals(EmbyTypeOf(folder.CollectionType), embyType, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var options = GetOptions(libraryManager, folder);
+                var entry = FindTypeEntry(options, embyType);
+                var fetchers = ReadStrings(entry, "MetadataFetchers");
+                if (fetchers != null && fetchers.Length > 0)
+                {
+                    sampleLibrary = folder.Name ?? "";
+                    return fetchers;
+                }
+            }
+
+            return new string[0];
+        }
+
+        /// <summary>
+        /// 把抓取器顺序写到范围内所有同类库。列在 order 里但该库没有的抓取器忽略；
+        /// 该库有、order 里没列到的追加在末尾（不丢配置）。
+        /// </summary>
+        public static List<string> ApplyFetcherOrder(ILibraryManager libraryManager, IEnumerable<string> ids,
+            string embyType, string[] order, List<string> errors)
+        {
+            var changes = new List<string>();
+            if (libraryManager == null || order == null || order.Length == 0)
+            {
+                return changes;
+            }
+
+            var wanted = ids == null ? new List<string>() : ids.Where(i => !string.IsNullOrWhiteSpace(i)).ToList();
+
+            foreach (var folder in LibraryScope.SafeFolders(libraryManager))
+            {
+                if (!string.Equals(EmbyTypeOf(folder.CollectionType), embyType, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var id = LibraryScope.IdOf(folder);
+                if (wanted.Count > 0 && !wanted.Contains(id ?? "", StringComparer.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var label = folder.Name ?? id;
+                var collection = FindFolder(libraryManager, id);
+                var options = GetOptions(libraryManager, folder);
+
+                if (collection == null || options == null)
+                {
+                    errors.Add(label + "：读不到库条目或 LibraryOptions，抓取器顺序未改");
+                    continue;
+                }
+
+                var entry = FindTypeEntry(options, embyType);
+                if (entry == null)
+                {
+                    errors.Add(label + "：该库没有 " + embyType + " 的 TypeOptions，跳过");
+                    continue;
+                }
+
+                var touched = new List<string>();
+
+                foreach (var pair in new[] { new[] { "MetadataFetchers", "MetadataFetcherOrder" },
+                                             new[] { "ImageFetchers", "ImageFetcherOrder" } })
+                {
+                    var current = ReadStrings(entry, pair[0]);
+                    if (current == null || current.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    var reordered = order
+                        .Where(o => current.Contains(o, StringComparer.OrdinalIgnoreCase))
+                        .ToList();
+
+                    foreach (var name in current)
+                    {
+                        if (!reordered.Contains(name, StringComparer.OrdinalIgnoreCase))
+                        {
+                            reordered.Add(name);
+                        }
+                    }
+
+                    if (SetStrings(entry, pair[0], reordered.ToArray()))
+                    {
+                        SetStrings(entry, pair[1], reordered.ToArray());
+                        touched.Add(pair[0] == "MetadataFetchers" ? "元数据抓取器" : "图片抓取器");
+                    }
+                }
+
+                if (touched.Count == 0)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var method = collection.GetType().GetMethod("UpdateLibraryOptions", new[] { options.GetType() });
+                    if (method == null)
+                    {
+                        errors.Add(label + "：当前 Emby 没有 UpdateLibraryOptions，无法写回");
+                        continue;
+                    }
+
+                    method.Invoke(collection, new[] { options });
+                    changes.Add(label + "：已重排 " + string.Join(" / ", touched));
+                }
+                catch (Exception ex)
+                {
+                    errors.Add(label + "：写回失败 " + Unwrap(ex).Message);
+                }
+            }
+
+            return changes;
+        }
+
+        /// <summary>在 LibraryOptions.TypeOptions 数组里找指定 Type 的那一项。</summary>
+        private static object FindTypeEntry(object options, string embyType)
+        {
+            var prop = options == null ? null : options.GetType().GetProperty("TypeOptions");
+            var array = prop == null ? null : prop.GetValue(options, null) as IEnumerable;
+            if (array == null)
+            {
+                return null;
+            }
+
+            foreach (var entry in array)
+            {
+                if (string.Equals(ReadString(entry, "Type"), embyType, StringComparison.OrdinalIgnoreCase))
+                {
+                    return entry;
+                }
+            }
+
+            return null;
+        }
+
         public static string[] NormalizeLanguages(string raw)
         {
             if (string.IsNullOrWhiteSpace(raw))
