@@ -20,10 +20,16 @@
     }
     #StrmGuardPage .sg-tabbar::-webkit-scrollbar { display: none; }
     #StrmGuardPage .sg-tab {
-        flex: 1 0 auto; min-width: 74px; background: transparent; border: 0; border-radius: 7px;
-        color: inherit; opacity: .7; padding: 9px 10px; font-size: .92em; cursor: pointer;
+        flex: 0 0 auto; background: transparent; border: 0; border-radius: 7px;
+        color: inherit; opacity: .7; padding: 9px 20px; font-size: .92em; cursor: pointer;
         white-space: nowrap; font-family: inherit; text-align: center; line-height: 1.2;
         -webkit-tap-highlight-color: transparent;
+    }
+    /* 窄屏：5 个页签等分一条，不折行也不被截断 */
+    @media (max-width: 560px) {
+        #StrmGuardPage .sg-tabbar { gap: 2px; padding: 4px; }
+        #StrmGuardPage .sg-tab { flex: 1 1 0; padding: 8px 2px; font-size: .82em; }
+        #StrmGuardPage #sgStatus { flex: 1 1 100% !important; text-align: left !important; margin-top: 6px !important; }
     }
     #StrmGuardPage .sg-tab:hover { opacity: .92; background: rgba(128,128,128,.12); }
     #StrmGuardPage .sg-tab.active {
