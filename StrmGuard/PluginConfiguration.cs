@@ -27,6 +27,18 @@ namespace StrmGuard
         public bool EnablePosterFill { get; set; } = false;    // 缺失海报补齐
         public bool EnableSubtitle { get; set; } = false;      // 自动下载中文字幕
         public bool EnableMultiVersion { get; set; } = false;  // 多版本合并（改名）
+
+    // ───────────── 实验性功能（0.1.25）─────────────
+    /// <summary>
+    /// 拼音首字母排序：把条目 SortName 改写成「A 阿凡达」，让中文库按拼音顺序排。
+    /// 只在本插件主动执行（实验性功能页的按钮）时生效，不是定时任务。
+    /// </summary>
+    public bool EnablePinyinSort { get; set; } = false;
+
+    /// <summary>
+    /// 是否覆盖已有 SortName。默认 false = 只补空的，避免盖掉你手工调过的排序。
+    /// </summary>
+    public bool PinyinSortOverwrite { get; set; } = false;
         public bool EnableMaintenance { get; set; } = true;    // 每日体检 + 内存回收
         public bool EnableSourceOverride { get; set; } = false;// 播放源接管（beta）
 
@@ -176,13 +188,14 @@ namespace StrmGuard
         /// <summary>代理地址，例如 http://192.168.0.111:20171（clash/v2ray 的 mixed 端口用 http:// 前缀即可）。</summary>
         public string OutboundProxyUrl { get; set; } = "";
         /// <summary>
-        /// 生效方式（与神医助手同口径）：all=全局，除内网/环回外的所有出站请求都走代理（默认）；
-        /// whitelist=只有 <see cref="OutboundProxyHosts"/> 里的域名走代理。
+        /// 生效方式（与神医助手同口径）：whitelist=只有 <see cref="OutboundProxyHosts"/> 里的域名走代理（默认，推荐）；
+        /// all=全局，除内网/环回外的所有出站请求都走代理。
+        /// 0.1.24 起默认改成白名单：只让「刮削站」借道，网盘直连、图床直连，比全局更快也更稳。
         /// </summary>
-        public string OutboundProxyMode { get; set; } = "all";
-        /// <summary>走代理的域名，逗号分隔，按后缀匹配。</summary>
+        public string OutboundProxyMode { get; set; } = "whitelist";
+        /// <summary>走代理的域名，逗号分隔，按后缀匹配（填 tmdb.org 会覆盖 api.themoviedb.org / image.tmdb.org）。</summary>
         public string OutboundProxyHosts { get; set; } =
-            "api.themoviedb.org,image.tmdb.org,api.opensubtitles.com,opensubtitles.com,www.omdbapi.com,webservice.fanart.tv,api.douban.com,movie.douban.com,douban.com";
+            "themoviedb.org,tmdb.org,image.tmdb.org,api.tmdb.org,opensubtitles.com,api.opensubtitles.com,omdbapi.com,www.omdbapi.com,fanart.tv,webservice.fanart.tv,assets.fanart.tv,douban.com,movie.douban.com,api.douban.com";
 
         // ───────────── API Key 账号池轮询（0.1.19）─────────────
         // 语义：主 key 放各自的 XxxApiKey 字段；这里只存「备用 key」和开关。

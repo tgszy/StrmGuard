@@ -39,6 +39,19 @@ namespace StrmGuard.Tasks
         private readonly IApplicationHost _appHost;
         private readonly IProviderManager _providerManager;
 
+        // 0.1.24：豆瓣本地缓存的命中统计，一轮结束打一行日志，方便判断缓存有没有真的生效。
+        private int _doubanCacheHits;
+
+        // 0.1.24：被「占位」拦住的请求数（豆瓣确实没这个条目，不再重复问）。
+        private int _doubanMissSkip;
+
+        // 0.1.25：豆瓣排障——本轮真正打网络失败的次数 / 豆瓣明确没有的次数。
+        private int _doubanFailures;
+        private int _doubanNoMatch;
+
+        // 0.1.25：一轮内只打一次「豆瓣熔断」日志。
+        private bool _doubanBreakerLogged;
+
         /// <summary>
         /// 元数据刮削语言：按勾选顺序当优先级。搜索只用第一个；
         /// 详情会按顺序问下去，取第一个有简介（overview 非空）的结果。
@@ -171,6 +184,13 @@ namespace StrmGuard.Tasks
             var stateStore = runtime.State;
             var client = new TmdbClient(_httpClient, _jsonSerializer, _logger);
 
+            // 0.1.24：计数器每轮清零，日志里的数字只代表这一轮
+            _doubanCacheHits = 0;
+            _doubanMissSkip = 0;
+            _doubanFailures = 0;
+            _doubanNoMatch = 0;
+            _doubanBreakerLogged = false;
+
             // 0.1.21：把「代理服务器」的作用范围铺到 Emby 内置抓取器（与神医助手同口径）。
             // 之后 Emby 原生的 TheMovieDb 刮削（简介/演员/季海报）也会走代理，不再全是直连报错。
             Proxy.ProviderProxy.Apply(_appHost, _providerManager, _logger, "scrape");
@@ -223,6 +243,12 @@ namespace StrmGuard.Tasks
             {
                 stateStore.Save();
                 _logger.Info("STRM Guard: 本地已有 NFO 跳过 {0} 个（不重复刮削）", localSkip);
+            }
+
+            if (_doubanCacheHits > 0 || _doubanMissSkip > 0 || _doubanFailures > 0 || _doubanNoMatch > 0)
+            {
+                _logger.Info("STRM Guard: 豆瓣缓存命中 {0} 次、占位跳过 {1} 次、豆瓣明确无匹配 {2} 次、请求失败 {3} 次（命中即零请求，省豆瓣流控）",
+                    _doubanCacheHits, _doubanMissSkip, _doubanNoMatch, _doubanFailures);
             }
 
             if (items.Count == 0)
@@ -988,7 +1014,7 @@ namespace StrmGuard.Tasks
             }
 
             // ── v0.3 多源聚合：TMDB 打底，豆瓣补中文评分/简介，OMDb 补 IMDb 评分，Fanart.tv 补 logo ──
-            var douban = await TryDoubanAsync(parsed, cfg, cancellationToken).ConfigureAwait(false);
+            var douban = await TryDoubanAsync(parsed, cfg, movieDetail.imdb_id, cancellationToken).ConfigureAwait(false);
             var omdb = await TryOmdbAsync(movieDetail, parsed, cfg, cancellationToken).ConfigureAwait(false);
             var fanart = await TryFanartAsync(movieDetail, cfg, cancellationToken).ConfigureAwait(false);
 
@@ -1018,20 +1044,97 @@ namespace StrmGuard.Tasks
             return true;
         }
 
-        private async Task<DoubanSubject> TryDoubanAsync(ParsedName parsed, PluginConfiguration cfg, CancellationToken cancellationToken)
+        /// <summary>
+        /// 豆瓣补充：0.1.24 起改成「缓存优先」——同一部片子只真正请求一次。
+        /// 顺序：本地缓存 → 占位（豆瓣确实没有）→ 网络（先用 IMDb id 搜，再用片名搜）→ 写缓存。
+        /// 豆瓣失败永远只表示「没有豆瓣数据」，不影响 TMDB 主流程。
+        /// </summary>
+        private async Task<DoubanSubject> TryDoubanAsync(
+            ParsedName parsed,
+            PluginConfiguration cfg,
+            string imdbId,
+            CancellationToken cancellationToken)
         {
             if (!cfg.EnableDouban || string.IsNullOrWhiteSpace(parsed.Title))
             {
                 return null;
             }
 
+            // 0.1.25：豆瓣按 IP 限流很凶（实测同 IP 连打十几个请求就 403 / invalid_request）。
+            // 一轮里失败到 3 次就本轮停手，别把剩下几百条全喂给风控，也别让占位被污染。
+            if (_doubanFailures >= 3)
+            {
+                if (!_doubanBreakerLogged)
+                {
+                    _doubanBreakerLogged = true;
+                    _logger.Info("STRM Guard: 豆瓣连续失败 3 次，本轮不再请求豆瓣（下一轮再试）；已命中缓存的不受影响");
+                }
+
+                return null;
+            }
+
+            var cache = new DoubanCache(_jsonSerializer, _logger);
+            var key = DoubanCache.MakeKey(imdbId, parsed.Title, parsed.Year);
+
+            DoubanSubject cached;
+            if (cache.TryGet(key, out cached))
+            {
+                _doubanCacheHits++;
+                _logger.Debug("STRM Guard: 豆瓣命中缓存 {0} - {1}", key, parsed.Title);
+                return cached;
+            }
+
+            if (cache.IsKnownMissing(key))
+            {
+                _doubanMissSkip++;
+                return null;
+            }
+
             try
             {
                 var client = new DoubanClient(_httpClient, _jsonSerializer, _logger);
-                var candidates = await client.SearchAsync(parsed.Title, cancellationToken).ConfigureAwait(false);
-                var pick = DoubanClient.PickBest(candidates, parsed.Title, parsed.Year);
+
+                // 先用 IMDb id 搜：豆瓣的 suggest 端点认 tt 号，能避开中文译名不一致、同名片的问题。
+                DoubanSuggestItem pick = null;
+                if (!string.IsNullOrWhiteSpace(imdbId))
+                {
+                    var byImdb = await client.SearchAsync(imdbId, cancellationToken).ConfigureAwait(false);
+                    pick = byImdb == null
+                        ? null
+                        : byImdb.FirstOrDefault(i => i != null && !string.IsNullOrWhiteSpace(i.id));
+                }
+
                 if (pick == null)
                 {
+                    var candidates = await client.SearchAsync(parsed.Title, cancellationToken).ConfigureAwait(false);
+                    pick = DoubanClient.PickBest(candidates, parsed.Title, parsed.Year);
+                }
+
+                if (pick == null)
+                {
+                    // 0.1.25：先分清「豆瓣确实没有」和「被限流/解析失败」——
+                    // 后者绝不能落占位，否则 7 天内这部片再也不会问豆瓣。
+                    if (!string.IsNullOrEmpty(client.LastError))
+                    {
+                        _doubanFailures++;
+                        if (_doubanFailures <= 20)
+                        {
+                            _logger.Info("STRM Guard: 豆瓣请求失败（第 {0} 次，不落占位）{1} - {2}",
+                                _doubanFailures, parsed.Title, client.LastError);
+                        }
+
+                        return null;
+                    }
+
+                    // 豆瓣确实没有这条，落占位，7 天内不再问
+                    cache.StoreMissing(key);
+                    _doubanNoMatch++;
+                    if (_doubanNoMatch <= 20)
+                    {
+                        _logger.Info("STRM Guard: 豆瓣无匹配（已落 7 天占位）{0} / imdb={1} / key={2}",
+                            parsed.Title, string.IsNullOrWhiteSpace(imdbId) ? "-" : imdbId, key);
+                    }
+
                     return null;
                 }
 
@@ -1052,6 +1155,8 @@ namespace StrmGuard.Tasks
                     };
                 }
 
+                cache.Store(key, subject);
+
                 // 豆瓣对高频访问更敏感，命中后按 DoubanPerMinute 让一让
                 await Task.Delay(DoubanIntervalMs(cfg), cancellationToken).ConfigureAwait(false);
                 return subject;
@@ -1066,7 +1171,15 @@ namespace StrmGuard.Tasks
             }
             catch (Exception ex)
             {
-                _logger.Debug("STRM Guard: 豆瓣补充失败 {0} - {1}", parsed.Title, ex.Message);
+                // 0.1.25：豆瓣排障——失败原因从 Debug 提到 Info，前 20 条记明细，之后只记计数。
+                // 典型原因：403（风控/需登录）、超时、DNS 解析不到（走代理的域名白名单没含 douban）。
+                _doubanFailures++;
+                if (_doubanFailures <= 20)
+                {
+                    _logger.Info("STRM Guard: 豆瓣请求失败（第 {0} 次）{1} - {2}: {3}",
+                        _doubanFailures, parsed.Title, ex.GetType().Name, ex.Message);
+                }
+
                 return null;
             }
         }

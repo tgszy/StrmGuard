@@ -408,6 +408,12 @@ define([], function () {
             var t = ev.target;
             if (!t || !t.classList) { return; }
             if (t.classList.contains('sg-lib') || t.classList.contains('sg-lib2')) {
+                // 关键：先把这个库在两处视图里的勾选状态对齐，再读模型，
+                // 否则「表格里取消勾选」会被首页下拉里的旧勾选读回来，看着就是「取消不掉」。
+                var id = t.getAttribute('data-id');
+                boxEls().forEach(function (b) {
+                    if (b.getAttribute('data-id') === id) { b.checked = t.checked; }
+                });
                 commitScope();
                 return;
             }
@@ -490,7 +496,7 @@ define([], function () {
             // 反而会把范围放大到全库。这里直接拦住，并把刚取消的那个勾回去。
             if (total > 0 && ids.length === 0) {
                 applyModelToChecks();
-                libHint('至少要保留一个媒体库：想放开成「全部库」，请在首页下拉里点「全选」，不要全部取消。');
+                libHint('最后一个库不能取消：空选择在服务端等于「全部库」。想只留一个库，请取消另一个；想放开成全部库，请点「全选」。');
                 return;
             }
 
@@ -844,10 +850,20 @@ define([], function () {
                 // 用输入框里的值，未保存也能先测；direct = 绕过代理对照一次
                 ProxyUrl: direct ? 'direct' : proxyUrl
             }).then(function (r) {
-                var d = typeof r === 'string' ? JSON.parse(r) : r;
+                var d = r;
+                if (typeof r === 'string') {
+                    try { d = r ? JSON.parse(r) : null; } catch (e) { d = { message: r }; }
+                }
                 if (out) {
-                    out.textContent = (d && d.message) || '没有返回信息';
-                    out.style.color = d && d.available ? '#5fbf7f' : '#e06b6b';
+                    var ok = !!(d && d.available);
+                    var ms = (d && d.elapsedMs) ? d.elapsedMs : 0;
+                    var head = ok ? '可用' : '不可用';
+                    var tail = [];
+                    if (d && d.status) { tail.push('HTTP ' + d.status); }
+                    tail.push(d && d.proxied ? '经代理 ' + (d.proxyUrl || '') : '直连');
+                    if (!ok && d && d.message) { tail.push(d.message); }
+                    out.textContent = head + '，延迟 ' + ms + ' ms（' + tail.join('，') + '）';
+                    out.style.color = ok ? '#5fbf7f' : '#e06b6b';
                 }
                 if (btn) { btn.disabled = false; }
             }, function () {
@@ -1242,6 +1258,187 @@ define([], function () {
             });
         }
 
+        // ─────────── 实验性：拼音首字母排序（0.1.25）───────────
+        function pinyinRun(apply) {
+            var out = $id('sgPinyinResult');
+            if (out) { out.textContent = apply ? '正在写排序名…' : '正在统计…'; }
+
+            // 先落盘勾选范围 + 开关，再跑，避免服务端拿旧范围
+            saveScope(true).then(function () {
+                if (!apply) {
+                    return ApiClient.getJSON(ApiClient.getUrl('StrmGuard/SortName'));
+                }
+                return serverPost('StrmGuard/SortName/Apply', {});
+            }).then(function (r) {
+                var d = typeof r === 'string' ? JSON.parse(r) : r;
+                if (!out) { return; }
+                if (!d) { out.textContent = '没有返回数据'; return; }
+                if (!apply) {
+                    var lines = ['范围内共 ' + d.total + ' 条：待改 ' + d.pending + ' 条，保留自定义 ' + d.keptCustom +
+                        ' 条，拿不到首字母 ' + d.noLetter + ' 条'];
+                    (d.sample || []).forEach(function (row) {
+                        lines.push('· ' + row.name + ' → ' + row.target);
+                    });
+                    out.textContent = lines.join('\n');
+                } else {
+                    var msg = d.message || '已提交';
+                    if (d.failed) { msg += '｜失败 ' + d.failed + ' 条（看 Emby 日志）'; }
+                    if (d.sample && d.sample.length) { msg += '\n' + d.sample.join('\n'); }
+                    out.textContent = msg;
+                }
+            }, function () {
+                if (out) { out.textContent = '请求失败（看 Emby 日志 / 确认插件已启动）'; }
+            });
+        }
+
+        // ─────────── 查看缺少的集（0.1.26，媒体库页）───────────
+        function loadMissingLibs() {
+            var box = $id('sgMissingLibs');
+            if (!box) { return; }
+            ApiClient.getJSON(ApiClient.getUrl('StrmGuard/Libraries')).then(function (d) {
+                var libs = (d && d.libraries) || [];
+                if (!libs.length) { box.innerHTML = '<span class="sg-hint">没读到媒体库</span>'; return; }
+                var html = '';
+                libs.forEach(function (l) {
+                    var id = l.id || l.itemId || '';
+                    if (!id) { return; }
+                    var label = (l.name || '?') + (l.type ? '（' + l.type + '）' : '');
+                    html += '<label><input type="checkbox" class="sg-mlib" value="' + id + '" /><span>' + label + '</span></label>';
+                });
+                box.innerHTML = html || '<span class="sg-hint">没读到可用的库 id</span>';
+            }, function () {
+                box.innerHTML = '<span class="sg-hint">读取媒体库失败</span>';
+            });
+        }
+
+        function pickedMissingLibs() {
+            var box = $id('sgMissingLibs');
+            if (!box) { return ''; }
+            var nodes = box.querySelectorAll('input.sg-mlib:checked');
+            var ids = [];
+            for (var i = 0; i < nodes.length; i++) { ids.push(nodes[i].value); }
+            return ids.join(',');
+        }
+
+        function runMissingEpisodes() {
+            var out = $id('sgMissingResult');
+            var rows = $id('sgMissingRows');
+            var ids = pickedMissingLibs();
+            if (out) { out.textContent = '正在扫描季集号…'; }
+            ApiClient.getJSON(ApiClient.getUrl('StrmGuard/MissingEpisodes' + (ids ? '?LibraryIds=' + encodeURIComponent(ids) : '')))
+                .then(function (d) {
+                    if (out) { out.textContent = (d && d.message) || '没有返回数据'; }
+                    if (!rows) { return; }
+                    var list = (d && d.rows) || [];
+                    if (!list.length) {
+                        rows.innerHTML = '<tr><td colspan="5">没有发现断档</td></tr>';
+                        return;
+                    }
+                    rows.innerHTML = '';
+                    list.forEach(function (r) {
+                        var tr = document.createElement('tr');
+                        var ck = document.createElement('td');
+                        ck.className = 'sg-ck';
+                        var box = document.createElement('input');
+                        box.type = 'checkbox';
+                        box.className = 'sg-miss';
+                        box.setAttribute('data-id', r.id || '');
+                        box.checked = true;   // 默认全选，点「补充元数据」就是补全部
+                        ck.appendChild(box);
+                        tr.appendChild(ck);
+                        [r.name, r.episodes, r.missingCount, r.detail].forEach(function (v, idx) {
+                            var td = document.createElement('td');
+                            td.textContent = v === undefined || v === null ? '' : v;
+                            if (idx === 2) { td.style.color = '#e0a37b'; }
+                            tr.appendChild(td);
+                        });
+                        rows.appendChild(tr);
+                    });
+                }, function () {
+                    if (out) { out.textContent = '查询失败（看 Emby 日志）'; }
+                });
+        }
+
+        function pickedMissingSeries() {
+            var rows = $id('sgMissingRows');
+            if (!rows) { return ''; }
+            var nodes = rows.querySelectorAll('input.sg-miss:checked');
+            var ids = [];
+            for (var i = 0; i < nodes.length; i++) {
+                var v = nodes[i].getAttribute('data-id');
+                if (v) { ids.push(v); }
+            }
+            return ids.join(',');
+        }
+
+        function fillMissingMetadata() {
+            var out = $id('sgMissingResult');
+            var ids = pickedMissingLibs();
+            var series = pickedMissingSeries();
+            if (!series) {
+                if (out) { out.textContent = '先点「查询缺少的集」，再在结果里勾选要补的剧（默认全选）。'; out.style.color = '#e0a37b'; }
+                return;
+            }
+            if (out) { out.textContent = '正在重置这些剧的刮削标记并投递增量入库…'; out.style.color = ''; }
+            serverPost('StrmGuard/MissingEpisodes/Fill', { LibraryIds: ids, SeriesIds: series }).then(function (r) {
+                var d = typeof r === 'string' ? JSON.parse(r) : r;
+                if (out) {
+                    var msg = (d && d.message) || '已提交';
+                    if (d && d.sample && d.sample.length) { msg += '（' + d.sample.join('、') + '）'; }
+                    out.textContent = msg;
+                }
+            }, function () {
+                if (out) { out.textContent = '提交失败（看 Emby 日志）'; }
+            });
+        }
+
+        // ─────────── 豆瓣自检（0.1.25）───────────
+        function testDouban() {
+            var q = $id('sgDoubanQuery');
+            var kind = $id('sgDoubanKind');
+            var out = $id('sgDoubanResult');
+            var name = q && q.value ? q.value.trim() : '';
+            if (!name) {
+                if (out) { out.textContent = '先填一个片名'; }
+                return;
+            }
+            if (out) { out.textContent = '正在问豆瓣…'; }
+            var url = ApiClient.getUrl('StrmGuard/Douban/Test') + '?Query=' + encodeURIComponent(name) +
+                '&Kind=' + encodeURIComponent(kind ? kind.value : 'movie');
+            ApiClient.getJSON(url).then(function (d) {
+                if (!out) { return; }
+                var lines = [d.message || ''];
+                (d.candidates || []).forEach(function (c) {
+                    lines.push('· ' + c.id + ' ' + c.title + '（' + (c.year || '?') + '）');
+                });
+                if (d.detail) {
+                    lines.push('详情：' + d.detail.title + ' / ' + (d.detail.year || '?') + ' / 评分 ' +
+                        d.detail.rating + ' / 简介 ' + (d.detail.hasOverview ? '有' : '无'));
+                }
+                if (d.error) { lines.push('错误：' + d.error); }
+                out.textContent = lines.join('\n');
+            }, function () {
+                if (out) { out.textContent = '请求失败（看 Emby 日志）'; }
+            });
+        }
+
+        // ─────────── 实验性：查看缺少的集（0.1.25）───────────
+        function loadMissingEpisodes() {
+            var out = $id('sgMissingResult');
+            if (out) { out.textContent = '正在扫描季集号…'; }
+            ApiClient.getJSON(ApiClient.getUrl('StrmGuard/MissingEpisodes')).then(function (d) {
+                if (!out) { return; }
+                if (!d) { out.textContent = '没有返回数据'; return; }
+                var lines = [d.message || ''];
+                (d.rows || []).forEach(function (r) {
+                    lines.push('· ' + r.name + '（已入库 ' + r.episodes + ' 集，缺 ' + r.missingCount + '）：' + r.detail);
+                });
+                out.textContent = lines.join('\n');
+            }, function () {
+                if (out) { out.textContent = '扫描失败（看 Emby 日志）'; }
+            });
+        }
+
         // ─────────────── 按钮绑定 ───────────────
         var libReloadBtn = $id('sgLibReload');
         if (libReloadBtn) { libReloadBtn.onclick = loadLibraries; }
@@ -1267,6 +1464,17 @@ define([], function () {
         var mvApply = $id('sgMvApply');
         if (mvApply) { mvApply.onclick = applyMultiVersion; }
 
+        var pyPreview = $id('sgPinyinPreview');
+        if (pyPreview) { pyPreview.onclick = function () { pinyinRun(false); }; }
+        var pyApply = $id('sgPinyinApply');
+        if (pyApply) { pyApply.onclick = function () { pinyinRun(true); }; }
+        var dbBtn = $id('sgDoubanTest');
+        if (dbBtn) { dbBtn.onclick = testDouban; }
+        var missBtn = $id('sgMissingRun');
+        if (missBtn) { missBtn.onclick = runMissingEpisodes; }
+        var missFill = $id('sgMissingFill');
+        if (missFill) { missFill.onclick = fillMissingMetadata; }
+
         var libApplyBtn = $id('sgLibApply');
         if (libApplyBtn) { libApplyBtn.onclick = applyLibraryOptions; }
 
@@ -1280,8 +1488,6 @@ define([], function () {
         if (proxyBtn) { proxyBtn.onclick = function () { testProxy(false); }; }
         var proxyDirectBtn = $id('sgProxyTestDirect');
         if (proxyDirectBtn) { proxyDirectBtn.onclick = function () { testProxy(true); }; }
-        var proxyApplyBtn = $id('sgProxyApplyProviders');
-        if (proxyApplyBtn) { proxyApplyBtn.onclick = function () { applyProviderProxy(false); }; }
 
         // data-run / data-reset 由上面的 document 委托统一处理，这里不再逐个挂 onclick
 
@@ -1294,6 +1500,7 @@ define([], function () {
         setTimeout(loadLibraries, 1400);
         setTimeout(loadFetchers, 1800);
         setTimeout(loadProviderProxyState, 2000);
+        setTimeout(loadMissingLibs, 2200);
         return true;
     }
 

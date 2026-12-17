@@ -19,6 +19,9 @@ using MediaBrowser.Model.Tasks;
 using StrmGuard.Core;
 using StrmGuard.Proxy;
 using StrmGuard.Tuning;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.Querying;
 
 namespace StrmGuard.Api
 {
@@ -178,6 +181,43 @@ namespace StrmGuard.Api
         public bool? Tv { get; set; }
     }
 
+    [Route("/StrmGuard/SortName", "GET", Summary = "拼音首字母排序：预览将要写入的 SortName（不写库）")]
+    public class PreviewStrmGuardSortName : IReturn<object>
+    {
+    }
+
+    [Route("/StrmGuard/SortName/Apply", "POST", Summary = "拼音首字母排序：把 SortName 写成「A 阿凡达」")]
+    public class ApplyStrmGuardSortName : IReturn<object>
+    {
+    }
+
+    [Route("/StrmGuard/MissingEpisodes", "GET", Summary = "查看缺少的集：按已入库季集号找断档")]
+    public class GetStrmGuardMissingEpisodes : IReturn<object>
+    {
+        /// <summary>参与查询的媒体库 id，逗号分隔；留空 = 用首页治理范围。</summary>
+        public string LibraryIds { get; set; }
+    }
+
+    [Route("/StrmGuard/MissingEpisodes/Fill", "POST", Summary = "补充元数据：重置缺集剧的刮削状态，并立刻跑一次增量入库")]
+    public class FillStrmGuardMissingEpisodes : IReturn<object>
+    {
+        /// <summary>参与处理的媒体库 id，逗号分隔；留空 = 用首页治理范围。</summary>
+        public string LibraryIds { get; set; }
+
+        /// <summary>只补这些剧（Emby 条目 id，逗号分隔）。留空 = 范围内所有缺集剧。</summary>
+        public string SeriesIds { get; set; }
+    }
+
+    [Route("/StrmGuard/Douban/Test", "GET", Summary = "豆瓣排障：按片名走一遍搜索+详情，返回原始结果与失败原因")]
+    public class TestStrmGuardDouban : IReturn<object>
+    {
+        /// <summary>要查的片名（建议填你库里刮不到中文简介的那部）。</summary>
+        public string Query { get; set; }
+
+        /// <summary>movie（默认）或 tv。</summary>
+        public string Kind { get; set; }
+    }
+
     [Route("/StrmGuard/KeyPool", "GET", Summary = "查看 API Key 账号池状态（每把 key 的用法/冷却）")]
     public class GetStrmGuardKeyPool : IReturn<object>
     {
@@ -212,6 +252,7 @@ namespace StrmGuard.Api
         private readonly IHttpClient _httpClient;
         private readonly IApplicationHost _appHost;
         private readonly IProviderManager _providerManager;
+        private readonly MediaBrowser.Model.Serialization.IJsonSerializer _jsonSerializer;
 
         public StrmGuardService(
             ILogger logger,
@@ -221,7 +262,8 @@ namespace StrmGuard.Api
             ILibraryManager libraryManager,
             IHttpClient httpClient,
             IApplicationHost appHost,
-            IProviderManager providerManager)
+            IProviderManager providerManager,
+            MediaBrowser.Model.Serialization.IJsonSerializer jsonSerializer)
         {
             _logger = logger;
             _taskManager = taskManager;
@@ -231,6 +273,7 @@ namespace StrmGuard.Api
             _httpClient = httpClient;
             _appHost = appHost;
             _providerManager = providerManager;
+            _jsonSerializer = jsonSerializer;
         }
 
         public object Get(GetStrmGuardStatus request)
@@ -1048,6 +1091,440 @@ namespace StrmGuard.Api
             {
                 return "Api-Key 有效（返回内容无法解析）";
             }
+        }
+
+        /// <summary>
+        /// 拼音排序的目标条目：治理范围内的电影 + 剧集（Series 这一层，不含集）。
+        /// </summary>
+        private List<BaseItem> GetSortTargets()
+        {
+            var cfg = Plugin.Settings;
+            var scopePaths = LibraryScope.ResolveScopePaths(cfg, _libraryManager);
+
+            var items = _libraryManager.GetItemList(new InternalItemsQuery
+            {
+                IncludeItemTypes = new[] { "Movie", "Series" },
+                Recursive = true
+            });
+
+            if (items == null)
+            {
+                return new List<BaseItem>();
+            }
+
+            return items
+                .Where(i => i != null && (scopePaths.Length == 0 || LibraryScope.InScope(i.Path, scopePaths)))
+                .ToList();
+        }
+
+        public object Get(PreviewStrmGuardSortName request)
+        {
+            var cfg = Plugin.Settings;
+            var rows = new List<object>();
+            var total = 0;
+            var pending = 0;
+            var kept = 0;
+            var noLetter = 0;
+
+            foreach (var item in GetSortTargets())
+            {
+                total++;
+
+                var target = PinyinSort.BuildSortName(item.Name);
+                if (target == null)
+                {
+                    noLetter++;
+                    continue;
+                }
+
+                var current = item.SortName ?? string.Empty;
+
+                // Emby 建条目时会把 SortName 填成 Name，所以「等于原名」视为没定制过、可以改；
+                // 只有真被你手工改过（既不等于原名、也不是拼音格式）才按开关保护。
+                var untouched = string.IsNullOrWhiteSpace(current) ||
+                                string.Equals(current, item.Name, StringComparison.Ordinal);
+
+                if (!untouched && string.Equals(current, target, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (!untouched && !cfg.PinyinSortOverwrite)
+                {
+                    kept++;
+                    continue;
+                }
+
+                pending++;
+                if (rows.Count < 40)
+                {
+                    rows.Add(new { name = item.Name, current, target });
+                }
+            }
+
+            return new
+            {
+                ok = true,
+                total,
+                pending,
+                keptCustom = kept,
+                noLetter,
+                overwrite = cfg.PinyinSortOverwrite,
+                sample = rows,
+                message = pending == 0
+                    ? "没有需要改的条目（都已符合，或都被「覆盖已有排序」开关挡住）"
+                    : "将改写 " + pending + " 条；被保留的自定义排序 " + kept + " 条"
+            };
+        }
+
+        public object Post(ApplyStrmGuardSortName request)
+        {
+            var cfg = Plugin.Settings;
+            var changed = 0;
+            var kept = 0;
+            var failed = 0;
+            var sample = new List<string>();
+
+            foreach (var item in GetSortTargets())
+            {
+                var target = PinyinSort.BuildSortName(item.Name);
+                if (target == null)
+                {
+                    continue;
+                }
+
+                var current = item.SortName ?? string.Empty;
+
+                // Emby 建条目时会把 SortName 填成 Name，所以「等于原名」视为没定制过、可以改；
+                // 只有真被你手工改过（既不等于原名、也不是拼音格式）才按开关保护。
+                var untouched = string.IsNullOrWhiteSpace(current) ||
+                                string.Equals(current, item.Name, StringComparison.Ordinal);
+
+                if (!untouched && string.Equals(current, target, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (!untouched && !cfg.PinyinSortOverwrite)
+                {
+                    kept++;
+                    continue;
+                }
+
+                try
+                {
+                    item.SortName = target;
+                    item.UpdateToRepository(ItemUpdateType.MetadataEdit);
+                    changed++;
+                    if (sample.Count < 10)
+                    {
+                        sample.Add(item.Name + " → " + target);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    failed++;
+                    _logger.Debug("STRM Guard: 写 SortName 失败 {0} - {1}", item.Name, ex.Message);
+                }
+            }
+
+            _logger.Info("STRM Guard: 拼音排序完成，改写 {0} 条，保留自定义 {1} 条，失败 {2} 条", changed, kept, failed);
+
+            return new
+            {
+                ok = failed == 0,
+                changed,
+                keptCustom = kept,
+                failed,
+                sample,
+                message = "已改写 " + changed + " 条 SortName（客户端刷新后按拼音排序）"
+            };
+        }
+
+        public async Task<object> Get(TestStrmGuardDouban request)
+        {
+            var query = request == null ? null : request.Query;
+            if (string.IsNullOrWhiteSpace(query))
+            {
+                return new { ok = false, message = "带上 ?Query=片名 再试，例如 ?Query=沙丘" };
+            }
+
+            var cfg = Plugin.Settings;
+            if (!cfg.EnableDouban)
+            {
+                return new { ok = false, message = "豆瓣没启用：先去「刮削源管理」把豆瓣打开" };
+            }
+
+            var client = new Scrape.DoubanClient(_httpClient, _jsonSerializer, _logger);
+            var kind = request.Kind == null ? "movie" : request.Kind;
+
+            try
+            {
+                var candidates = await client.SearchAsync(query, System.Threading.CancellationToken.None, kind).ConfigureAwait(false);
+                if (!string.IsNullOrEmpty(client.LastError))
+                {
+                    return new { ok = false, stage = "search", error = client.LastError, message = "豆瓣搜索失败（多为限流/风控，稍后再试）" };
+                }
+
+                var list = (candidates ?? new List<Scrape.DoubanSuggestItem>())
+                    .Take(5)
+                    .Select(c => new { id = c.id, title = c.title, year = c.year, image = c.img })
+                    .ToList();
+
+                if (list.Count == 0)
+                {
+                    return new { ok = true, stage = "search", candidates = list, message = "豆瓣确实没搜到（可以换原名/英文名再试）" };
+                }
+
+                var first = candidates[0];
+                var subject = await client.GetSubjectAsync(first.id, System.Threading.CancellationToken.None, kind).ConfigureAwait(false);
+
+                return new
+                {
+                    ok = subject != null,
+                    stage = "detail",
+                    candidates = list,
+                    detail = subject == null
+                        ? null
+                        : new
+                        {
+                            id = subject.Id,
+                            title = subject.Title,
+                            year = subject.Year,
+                            rating = subject.Rating,
+                            votes = subject.Votes,
+                            hasOverview = !string.IsNullOrWhiteSpace(subject.Overview),
+                            overview = subject.Overview,
+                            poster = subject.PosterUrl
+                        },
+                    error = client.LastError,
+                    message = subject != null ? "豆瓣可用：搜索与详情都拿到了" : "搜索能通、详情没拿到（豆瓣改版或限流）"
+                };
+            }
+            catch (Exception ex)
+            {
+                return new { ok = false, stage = "request", error = ex.GetType().Name + ": " + ex.Message, message = "请求豆瓣异常（403 多半是限流，等几分钟再试）" };
+            }
+        }
+
+        /// <summary>
+        /// 把「库 id 列表」翻译成路径列表；空 = 用首页治理范围。
+        /// 缺集查询和补充元数据都走这里，保证两边选中的库一致。
+        /// </summary>
+        private string[] MissingScopePaths(string libraryIds)
+        {
+            var ids = (libraryIds ?? string.Empty)
+                .Split(new[] { ',', ';', '|', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(x => x.Trim())
+                .Where(x => x.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (ids.Count == 0)
+            {
+                return LibraryScope.ResolveScopePaths(Plugin.Settings, _libraryManager);
+            }
+
+            var paths = new List<string>();
+            foreach (var folder in LibraryScope.SafeFolders(_libraryManager))
+            {
+                var id = LibraryScope.IdOf(folder);
+                if (id == null || !ids.Contains(id, StringComparer.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (folder.Locations != null)
+                {
+                    paths.AddRange(folder.Locations.Where(l => !string.IsNullOrWhiteSpace(l)));
+                }
+            }
+
+            return paths.ToArray();
+        }
+
+        public object Get(GetStrmGuardMissingEpisodes request)
+        {
+            var cfg = Plugin.Settings;
+            var scopePaths = MissingScopePaths(request == null ? null : request.LibraryIds);
+
+            var seriesQuery = _libraryManager.GetItemList(new InternalItemsQuery
+            {
+                IncludeItemTypes = new[] { "Series" },
+                Recursive = true
+            });
+
+            var seriesList = seriesQuery == null ? new List<BaseItem>() : seriesQuery.ToList();
+
+            var inScope = seriesList
+                .Where(s => s != null && (scopePaths.Length == 0 || LibraryScope.InScope(s.Path, scopePaths)))
+                .ToList();
+
+            var rows = new List<KeyValuePair<int, object>>();
+            var totalMissing = 0;
+
+            foreach (var series in inScope)
+            {
+                List<BaseItem> episodes;
+                try
+                {
+                    var epsQuery = _libraryManager.GetItemList(new InternalItemsQuery
+                    {
+                        IncludeItemTypes = new[] { "Episode" },
+                        Recursive = true,
+                        ParentIds = new[] { series.InternalId }
+                    });
+
+                    episodes = epsQuery == null ? new List<BaseItem>() : epsQuery.ToList();
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+
+                if (episodes.Count == 0)
+                {
+                    continue;
+                }
+
+                var gaps = new List<string>();
+                var gapCount = 0;
+
+                foreach (var group in episodes.GroupBy(e => e.ParentIndexNumber ?? 0).OrderBy(g => g.Key))
+                {
+                    var numbers = group.Select(e => e.IndexNumber ?? 0).Where(n => n > 0).Distinct().OrderBy(n => n).ToList();
+                    if (numbers.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    var have = new HashSet<int>(numbers);
+                    var missing = Enumerable.Range(1, numbers.Max()).Where(n => !have.Contains(n)).ToList();
+                    if (missing.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    gapCount += missing.Count;
+                    var preview = string.Join(",", missing.Take(12)) + (missing.Count > 12 ? "…" : string.Empty);
+                    gaps.Add("第" + group.Key + "季缺 " + preview);
+                }
+
+                if (gapCount == 0)
+                {
+                    continue;
+                }
+
+                totalMissing += gapCount;
+                rows.Add(new KeyValuePair<int, object>(gapCount, new
+                {
+                    id = series.Id.ToString("N"),
+                    name = series.Name,
+                    path = series.Path ?? "",
+                    episodes = episodes.Count,
+                    missingCount = gapCount,
+                    detail = string.Join("；", gaps)
+                }));
+            }
+
+            var ordered = rows.OrderByDescending(r => r.Key).Take(200).Select(r => r.Value).ToList();
+
+            return new
+            {
+                ok = true,
+                series = inScope.Count,
+                withMissing = rows.Count,
+                totalMissing,
+                rows = ordered,
+                message = rows.Count == 0
+                    ? "范围内没有发现集号断档"
+                    : rows.Count + " 部剧存在集号断档，共缺 " + totalMissing + " 集（只统计已入库集号之间的空档）"
+            };
+        }
+
+        public object Post(FillStrmGuardMissingEpisodes request)
+        {
+            var scopePaths = MissingScopePaths(request == null ? null : request.LibraryIds);
+            var runtime = StrmGuardRuntime.Current;
+            var state = runtime.State;
+
+            var seriesQuery = _libraryManager.GetItemList(new InternalItemsQuery
+            {
+                IncludeItemTypes = new[] { "Series" },
+                Recursive = true
+            });
+
+            // 前端勾了具体几部剧时，只处理这几部（不再动范围里的其他剧）
+            var picked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (request != null && !string.IsNullOrWhiteSpace(request.SeriesIds))
+            {
+                foreach (var one in request.SeriesIds.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    picked.Add(one.Trim().Replace("-", string.Empty));
+                }
+            }
+
+            var inScope = seriesQuery == null
+                ? new List<BaseItem>()
+                : seriesQuery.Where(x => x != null &&
+                        (scopePaths.Length == 0 || LibraryScope.InScope(x.Path, scopePaths)) &&
+                        (picked.Count == 0 || picked.Contains(x.Id.ToString("N"))))
+                    .ToList();
+
+            var touched = new List<string>();
+            var removed = 0;
+
+            foreach (var series in inScope)
+            {
+                var prefix = series.Path ?? string.Empty;
+                if (prefix.Length == 0)
+                {
+                    continue;
+                }
+
+                // 只清这一部剧自己的刮削标记，别的库不受影响
+                var victims = state.GetAll()
+                    .Where(r => r != null && r.Path != null &&
+                                r.Path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    .Select(r => r.Path)
+                    .ToList();
+
+                if (victims.Count == 0)
+                {
+                    continue;
+                }
+
+                foreach (var path in victims)
+                {
+                    state.Remove(path);
+                    removed++;
+                }
+
+                touched.Add(series.Name);
+            }
+
+            if (removed > 0)
+            {
+                state.Save();
+            }
+
+            // 立刻跑一次增量入库：网盘那边新补的 strm 会被收录，随后刮削任务再把元数据补上
+            _taskManager.QueueScheduledTask<Tasks.StrmInventoryTask>();
+
+            _logger.Info("STRM Guard: 缺集补充元数据——重置 {0} 部剧 / {1} 条状态记录，已投递增量入库", touched.Count, removed);
+
+            return new
+            {
+                ok = true,
+                series = touched.Count,
+                removedRecords = removed,
+                queued = "inventory",
+                sample = touched.Take(10).ToList(),
+                message = touched.Count == 0
+                    ? "没有可补的剧（范围内没扫到缺集，或这些剧本来就没有刮削记录）"
+                    : "已重置 " + touched.Count + " 部剧的刮削标记（" + removed +
+                      " 条），并投递了一次增量入库；入库完成后刮削任务会自动补元数据"
+            };
         }
 
         public object Get(GetStrmGuardFetchers request)

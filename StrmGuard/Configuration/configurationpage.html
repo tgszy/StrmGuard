@@ -410,7 +410,7 @@
         </div>
 
         <div class="sg-sec">
-            <h3>代理服务器（作用范围与神医助手一致）</h3>
+            <h3>代理服务器</h3>
             <div class="sg-card">
                 <div class="sg-card-row">
                     <label class="sg-switch"><input type="checkbox" id="OutboundProxyEnabled" /><span>启用代理服务器</span></label>
@@ -425,22 +425,10 @@
                     直接告诉你能不能通、走没走代理、耗时多少。「直连对照」用来确认代理是不是真的必要。
                 </div>
                 <div class="sg-card-row">
-                    <button type="button" class="sg-btn secondary" id="sgProxyApplyProviders">应用到内置抓取器</button>
                     <span class="sg-status" id="sgProxyProviderState">读取中…</span>
                 </div>
-                <div class="sg-hint" id="sgProxyProviderResult">
-                    这一步才是「让 Emby 自己的刮削也能通」的关键：插件会给内置的 TheMovieDb / OpenSubtitles / OMDb 抓取器
-                    换上一个「公网走代理、内网直连」的 HTTP 客户端（神医助手同款做法，Emby 代码零改动）。
-                    保存配置时也会自动应用一次，不需要每次手点。
-                </div>
             </div>
-            <div class="sg-hint">
-                <b>作用范围</b>：Emby 服务器进程内所有对公网的 HTTP(S) 出站请求 —— 插件自己的刮削/字幕/补图/版本检查，
-                以及 Emby 内置抓取器（TheMovieDb 元数据与图片、OpenSubtitles、OMDb）。
-                内网地址（<code>192.168.</code> / <code>10.</code> / <code>172.16-31</code> / <code>127.</code> / <code>localhost</code> / 无点主机名）永远直连，
-                NAS、alist、Emby 自己的接口不会被绕远。
-                <b>与播放无关</b>：播放地址永远是 strm 里的原始直链，插件不改写、不接管、也不经过代理。
-            </div>
+
 
             <details class="sg-fold">
                 <summary>高级：只让部分域名走代理<span class="sg-fold-caret">▾</span></summary>
@@ -448,10 +436,15 @@
                     <div class="sg-field">
                         <label class="sg-label" for="OutboundProxyMode">生效方式</label>
                         <select id="OutboundProxyMode">
-                            <option value="all">全局：除内网外全部走代理（与神医助手默认一致）</option>
-                            <option value="whitelist">白名单：只代理下面名单里的域名</option>
+                            <option value="whitelist">白名单：只代理下面名单里的刮削站（推荐）</option>
+                            <option value="all">全局：除内网外全部走代理</option>
                         </select>
-                        <div class="sg-hint">参考值 all。全局模式最省心：TMDB 的元数据域、图片域、字幕站不用一个个补；内网已经强制直连，不会误伤网盘直链。</div>
+                        <div class="sg-hint">
+                            参考值 <b>白名单</b>。只让 TMDB / 字幕站 / OMDb / Fanart / 豆瓣这些「墙内直连不通」的域名借道，
+                            网盘直链、图床直连照旧走本地网络——比全局更快，也不会把网盘流量绕一圈。
+                            自建反代（把 api.themoviedb.org 换成自己的域名）时，记得把那个域名也加进名单。<br />
+                            Emby 内置的 TheMovieDb / OpenSubtitles / OMDb 抓取器会沿用同一套规则（保存配置时自动接管，无需手动应用）。
+                        </div>
                     </div>
                     <div class="sg-field">
                         <label class="sg-label" for="OutboundProxyHosts">走代理的域名（仅白名单模式生效）</label>
@@ -631,7 +624,8 @@
                     <b>网盘库推荐 15</b>（默认）；本地盘库可以 30~40。这一项改大只影响「快慢」，不改变刮多少条。
                 </div>
             </div>
-            <label class="sg-label" for="ScrapeMaxPerRun">每轮最多刮多少条（电影 / 散条目）</label>
+            <div class="sg-field">
+                <label class="sg-label" for="ScrapeMaxPerRun">每轮最多刮多少条（电影 / 散条目）</label>
                 <input type="number" class="sg-num" id="ScrapeMaxPerRun" min="0" />
                 <div class="sg-hint">
                     <b>管的是：一轮任务里最多处理多少条电影</b>，不涉及剧集（剧集有单独一项，见下）。<br />
@@ -801,9 +795,20 @@
 
         <div class="sg-sec">
             <h3>多源聚合（豆瓣 / OMDb / Fanart.tv）</h3>
+            <div class="sg-hint" style="border-left:3px solid #6aa9e9;padding-left:10px;margin-bottom:12px">
+                <b>想要更高的中文简介覆盖率？</b>先去 Emby 的「插件」市场安装官方 <b>Douban（豆瓣）</b>刮削插件并登录/配置好，
+                再回来把这里的「豆瓣评分 / 简介」打开。两件事不冲突：插件市场那个负责把豆瓣当第一手数据源，
+                本插件负责在 TMDB 刮削结果上做中文补全，并且给每条结果做本地缓存——同一个片子只真正请求一次。
+                <br />（插件市场里搜不到时，可到社区仓库手动下载 dll 放进 <code>plugins</code> 目录后重启 Emby。）
+            </div>
             <div class="sg-field">
                 <label class="sg-switch"><input type="checkbox" id="EnableDouban" /><span>豆瓣评分 / 简介</span></label>
-                <div class="sg-hint">按标题搜索豆瓣取最接近条目；评分写进 NFO 的 ratings，简介补中文。请求走浏览器 UA。</div>
+                <div class="sg-hint">
+                    先用 IMDb id 查豆瓣（认 tt 号，避免同名片、译名不一致），查不到再按标题+年份选最接近的一条；
+                    评分写进 NFO 的 ratings，简介补中文。
+                    <b>结果落本地缓存</b>：<code>&lt;插件数据目录&gt;/douban/</code> 下按 imdb 建目录，命中即零请求；
+                    豆瓣确实没有的条目会落 <code>0_</code> 占位，7 天内不再重复问。缓存 30 天自动刷新一次评分。
+                </div>
             </div>
             <div class="sg-field">
                 <label class="sg-switch"><input type="checkbox" id="DoubanFetchDetail" /><span>抓取豆瓣条目详情</span></label>
@@ -813,6 +818,22 @@
                 <label class="sg-label" for="DoubanPerMinute">豆瓣每分钟请求数</label>
                 <input type="number" class="sg-num" id="DoubanPerMinute" min="1" max="30" />
                 <div class="sg-hint">参考值 6。豆瓣对高频 IP 会 403 并要求验证，触发后本任务熔断并记日志。</div>
+            </div>
+            <div class="sg-field sg-wide">
+                <label class="sg-label" for="sgDoubanQuery">豆瓣自检（排障用）</label>
+                <div class="sg-toolbar">
+                    <input type="text" id="sgDoubanQuery" placeholder="填一部刮不到中文简介的片名，例如 沙丘" />
+                    <select id="sgDoubanKind">
+                        <option value="movie">电影</option>
+                        <option value="tv">剧集</option>
+                    </select>
+                    <button type="button" class="sg-btn secondary" id="sgDoubanTest">测试豆瓣是否可用</button>
+                </div>
+                <div class="sg-hint">
+                    直接走一遍「搜索 → 详情」，把候选、评分、有没有简介、失败原因原样打出来。
+                    403 / invalid_request 就是被豆瓣限流，等几分钟再试；能出候选说明豆瓣链路正常。
+                </div>
+                <div id="sgDoubanResult" class="sg-status"></div>
             </div>
             <div class="sg-field">
                 <label class="sg-switch"><input type="checkbox" id="EnableOmdb" /><span>OMDb 评分</span></label>
@@ -1017,8 +1038,11 @@
         </div>
 
         <div class="sg-sec">
-            <h3>批量设置（只改你选了值的那几项）</h3>
-            <div class="sg-hint">写回走 Emby 自己的库配置 API，不直接改 options.xml。选「不改」的项保持原样。</div>
+            <h3>批量设置（媒体库自身的选项都在这一块）</h3>
+            <div class="sg-hint">
+                写回走 Emby 自己的库配置 API，不直接改 options.xml。每一项都能单独选「不改」，只有选了值的才会写。
+                作用对象是首页「治理范围」勾的那几个库，<b>只读库自动跳过</b>。
+            </div>
 
             <div class="sg-field">
                 <label class="sg-label" for="sgLibRealtime">实时监控</label>
@@ -1027,6 +1051,7 @@
                 </select>
                 <div class="sg-hint">strm 库建议开：小雅/CD2 生成新文件后 Emby 能立刻感知；关掉则只靠插件的增量入库上报。</div>
             </div>
+
             <div class="sg-field">
                 <label class="sg-label" for="sgLibTmdb">TMDb 元数据 / 图片</label>
                 <select id="sgLibTmdb" class="sg-tri">
@@ -1034,6 +1059,7 @@
                 </select>
                 <div class="sg-hint">把 <code>TheMovieDb</code> 放到 Movie/Series 的抓取器首位。若用插件自己刮削写 NFO，建议不要开，避免 Emby 再刮一遍。</div>
             </div>
+
             <div class="sg-field">
                 <label class="sg-label" for="sgLibMultiVersion">原生按元数据合并多版本</label>
                 <select id="sgLibMultiVersion" class="sg-tri">
@@ -1041,6 +1067,7 @@
                 </select>
                 <div class="sg-hint">打开后同一部片（同 tmdbid）的多个 strm 会在客户端合成一个条目，<b>不需要改文件名</b>。想按电影/电视剧分开设置，用「实验性功能」页。</div>
             </div>
+
             <div class="sg-field">
                 <label class="sg-label" for="sgLibSaveLocal">保存本地元数据</label>
                 <select id="sgLibSaveLocal" class="sg-tri">
@@ -1082,16 +1109,41 @@
                 <div class="sg-hint">库级首选元数据语言，决定 Emby 自己抓 TMDb 时用哪种语言。</div>
             </div>
 
-            <button type="button" class="sg-btn" id="sgLibApply">一键写入库设置（勾选值的库）</button>
+            <button type="button" class="sg-btn" id="sgLibApply">一键写入勾选库（只改选了值的项）</button>
             <div class="sg-hint">
-                这个按钮和底部「保存插件配置」<b>不是一回事</b>：这里是把上面选的「实时监控 / TMDb / 本地元数据 / 字幕语言」
-                真正写进 Emby 的库配置（立即生效，不用重启）；底部那个只是把插件自己的设置存盘。
+                这个按钮和底部「保存插件配置」<b>不是一回事</b>：这里是把上面选的所有项（TMDb 抓取器、实时监控、
+                多版本合并、保存本地元数据、字幕语言、元数据语言）真正写进 Emby 的库配置，立即生效、不用重启；
+                底部那个只是把插件自己的设置存盘。只读库会自动跳过。
             </div>
             <div id="sgLibResult" class="sg-status"></div>
             <div class="sg-tblwrap">
                 <table class="sg-table">
                     <thead><tr><th>库名</th><th>结果</th></tr></thead>
                     <tbody id="sgApplyRows"><tr><td colspan="2">还没有执行过批量更新</td></tr></tbody>
+                </table>
+            </div>
+        </div>
+
+
+        <div class="sg-sec">
+            <h3>查看缺少的集</h3>
+            <div class="sg-hint">
+                选库（可多选）→ 查断档 → 在结果里勾要补的剧（默认全选）→ 补充元数据。口径是<b>已入库的季集号</b>：
+                1…最大集号之间缺哪几集，只看断档，不联网、也不猜 TMDB 总集数（网盘 strm 断档通常就是网盘那边少文件）。
+            </div>
+            <div class="sg-field sg-wide">
+                <label class="sg-label">参与查询的媒体库（可多选；默认不带 = 用首页治理范围）</label>
+                <div class="sg-checks" id="sgMissingLibs"><span class="sg-hint">读取中…</span></div>
+            </div>
+            <div class="sg-toolbar">
+                <button type="button" class="sg-btn" id="sgMissingRun">查询缺少的集</button>
+                <button type="button" class="sg-btn secondary" id="sgMissingFill">补充元数据（重刮这些剧）</button>
+            </div>
+            <div id="sgMissingResult" class="sg-status"></div>
+            <div class="sg-tblwrap">
+                <table class="sg-table">
+                    <thead><tr><th class="sg-ck">选</th><th>剧名</th><th>已入库集数</th><th>缺</th><th>缺哪些集</th></tr></thead>
+                    <tbody id="sgMissingRows"><tr><td colspan="5">还没有查询</td></tr></tbody>
                 </table>
             </div>
         </div>
@@ -1202,6 +1254,28 @@
                 <button type="button" class="sg-btn secondary" id="sgMvApply">应用到治理范围内的库</button>
             </div>
             <div id="sgMvResult" class="sg-status"></div>
+        </div>
+
+        <div class="sg-sec">
+            <h3>拼音首字母排序</h3>
+            <div class="sg-hint">
+                Emby 对中文标题按 Unicode 排，等于乱序。这里把条目排序名改写为 <code>A 阿凡达</code> 这种
+                「首字母 + 原名」，客户端按排序名排就变成 A→Z 的拼音序。只改 Emby 库里的排序字段，
+                <b>不动文件名、不动 strm</b>；常用汉字按 GB2312 拼音序反推，生僻字和假名保持原样。
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="EnablePinyinSort" /><span>启用拼音首字母排序</span></label>
+                <div class="sg-hint">开关只表示「你打算用这个功能」；真正写库要点下面的应用按钮，不会自动跑。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="PinyinSortOverwrite" /><span>覆盖已有排序名</span></label>
+                <div class="sg-hint">默认只补空着的排序名。打开后连你手工调过的顺序也会被覆盖，建议先预览。</div>
+            </div>
+            <div class="sg-toolbar">
+                <button type="button" class="sg-btn secondary" id="sgPinyinPreview">预览要改哪些（不写库）</button>
+                <button type="button" class="sg-btn" id="sgPinyinApply">应用到治理范围内的电影 / 剧集</button>
+            </div>
+            <div id="sgPinyinResult" class="sg-status"></div>
         </div>
 
         <div class="sg-sec">
