@@ -271,6 +271,41 @@ define([], function () {
 
             var resetBtn = el.closest('[data-reset]');
             if (resetBtn) { ev.preventDefault(); reset(resetBtn.getAttribute('data-reset')); return; }
+
+            // 媒体库多选下拉
+            var msToggle = el.closest('[data-ms-toggle]');
+            if (msToggle) { ev.preventDefault(); togglePicker(); return; }
+
+            var msAll = el.closest('[data-ms-all]');
+            if (msAll) {
+                ev.preventDefault();
+                $$('.sg-lib').forEach(function (b) { b.checked = true; });
+                updatePickerSummary();
+                return;
+            }
+
+            var msNone = el.closest('[data-ms-none]');
+            if (msNone) {
+                ev.preventDefault();
+                $$('.sg-lib').forEach(function (b) { b.checked = false; });
+                updatePickerSummary();
+                return;
+            }
+
+            // 点在下拉外面就收起
+            if (!el.closest('#sgLibPicker')) { togglePicker(false); }
+        }
+
+        // 勾选变化后立刻刷新「已选 N 个」摘要
+        var changeBound = false;
+        function onDocChange(ev) {
+            var t = ev.target;
+            if (!t || !t.classList || !t.classList.contains('sg-lib')) { return; }
+            updatePickerSummary();
+        }
+        if (!changeBound) {
+            changeBound = true;
+            document.addEventListener('change', onDocChange, true);
         }
 
         if (!delegateBound) {
@@ -297,22 +332,20 @@ define([], function () {
             if (node) { node.textContent = text || ''; }
         }
 
-        function renderLibraries(scope, mode) {
+        function renderLibraries(scope) {
             var tbody = $id('sgLibRows');
             if (!tbody) { return; }
             tbody.innerHTML = '';
             if (!sgLibraries.length) {
-                tbody.innerHTML = '<tr><td colspan="7">没有读到媒体库</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="6">没有读到媒体库</td></tr>';
                 return;
             }
             var set = {};
             (scope || []).forEach(function (s) { set[s] = true; });
             sgLibraries.forEach(function (lib) {
                 var tr = document.createElement('tr');
-                var checked = (mode === 'all') ? true : !!set[lib.id];
-                tr.innerHTML = '<td><input type="checkbox" class="sg-lib" data-id="' + (lib.id || '') + '"' +
-                    (checked ? ' checked' : '') + (lib.writable ? '' : ' disabled') + ' /></td>' +
-                    '<td>' + (lib.name || '') + '</td>' +
+                var inScope = !!set[lib.id];
+                tr.innerHTML = '<td>' + (lib.name || '') + (inScope ? ' <span style="color:#52b54b">●</span>' : '') + '</td>' +
                     '<td>' + (lib.type || '-') + '</td>' +
                     '<td style="max-width:420px;word-break:break-all">' + (lib.paths || []).join('<br/>') + '</td>' +
                     '<td>' + (lib.realtime ? '开' : '关') + '</td>' +
@@ -322,25 +355,102 @@ define([], function () {
             });
         }
 
+        // ── 多选下拉：勾选框列表（对齐神医助手的下拉勾选） ──
+        function pickerEls() {
+            return {
+                box: $id('sgLibPicker'),
+                panel: $id('sgLibPickerPanel'),
+                text: $id('sgLibPickerText'),
+                count: $id('sgLibCount')
+            };
+        }
+
+        function updatePickerSummary() {
+            var boxes = $$('.sg-lib');
+            var picked = boxes.filter(function (b) { return b.checked; });
+            var els = pickerEls();
+            var label;
+            if (!boxes.length || !picked.length || picked.length === boxes.length) {
+                label = '全部媒体库（未限制）';
+            } else {
+                var names = picked.map(function (b) { return b.getAttribute('data-name') || b.getAttribute('data-id'); });
+                var shown = names.slice(0, 3).join('、');
+                label = '已选 ' + picked.length + '/' + boxes.length + ' 个：' + shown + (names.length > 3 ? ' 等' : '');
+            }
+            if (els.text) { els.text.textContent = label; }
+            if (els.count) { els.count.textContent = boxes.length ? (picked.length + '/' + boxes.length + ' 已选') : ''; }
+        }
+
+        function togglePicker(open) {
+            var els = pickerEls();
+            if (!els.panel) { return; }
+            var next = (typeof open === 'boolean') ? open : els.panel.hidden;
+            els.panel.hidden = !next;
+            if (els.box) { els.box.classList.toggle('open', next); }
+            var btn = $id('sgLibPickerBtn');
+            if (btn) { btn.setAttribute('aria-expanded', next ? 'true' : 'false'); }
+        }
+
+        function renderPicker(scope) {
+            var list = $id('sgLibList');
+            if (!list) { return; }
+            var set = {};
+            (scope || []).forEach(function (s) { set[s] = true; });
+            list.innerHTML = '';
+            if (!sgLibraries.length) {
+                list.innerHTML = '<div class="sg-ms-empty">没有读到媒体库</div>';
+                updatePickerSummary();
+                return;
+            }
+            sgLibraries.forEach(function (lib) {
+                var item = document.createElement('label');
+                item.className = 'sg-ms-item';
+
+                var box = document.createElement('input');
+                box.type = 'checkbox';
+                box.className = 'sg-lib';
+                box.setAttribute('data-id', lib.id || '');
+                box.setAttribute('data-name', lib.name || '');
+                box.setAttribute('data-writable', lib.writable ? '1' : '0');
+                box.checked = !!set[lib.id];
+
+                var name = document.createElement('span');
+                name.className = 'sg-ms-name';
+                name.textContent = lib.name || ('库 ' + lib.id);
+
+                var type = document.createElement('em');
+                type.textContent = (lib.type || '-') + (lib.writable ? '' : ' · 只读');
+
+                item.appendChild(box);
+                item.appendChild(name);
+                item.appendChild(type);
+                list.appendChild(item);
+            });
+            updatePickerSummary();
+        }
+
         function loadLibraries() {
-            var tbody = $id('sgLibRows');
-            if (tbody) { tbody.innerHTML = '<tr><td colspan="7">读取中…</td></tr>'; }
+            var list = $id('sgLibList');
+            if (list) { list.innerHTML = '<div class="sg-ms-empty">读取中…</div>'; }
             ApiClient.getJSON(ApiClient.getUrl('StrmGuard/Libraries')).then(function (d) {
                 sgLibraries = d.libraries || [];
-                renderLibraries(d.scope || [], d.scopeMode);
+                renderPicker(d.scope || []);
+                renderLibraries(d.scope || []);
                 var writable = sgLibraries.filter(function (l) { return l.writable; }).length;
                 libHint((d.scopeMode === 'all' ? '当前：全部媒体库（未设范围）' : '当前：已选 ' + (d.scope || []).length + ' 个库') +
                     '｜可写库 ' + writable + '/' + sgLibraries.length +
                     (writable < sgLibraries.length ? '（灰掉的库在当前 Emby 上不支持批量写入）' : ''));
             }, function () {
-                if (tbody) { tbody.innerHTML = '<tr><td colspan="7">读取失败（需要管理员登录）</td></tr>'; }
+                if (list) { list.innerHTML = '<div class="sg-ms-empty">读取失败（需要管理员登录）</div>'; }
+                var tbody = $id('sgLibRows');
+                if (tbody) { tbody.innerHTML = '<tr><td colspan="6">读取失败（需要管理员登录）</td></tr>'; }
             });
         }
 
         function selectedLibraryIds() {
             var ids = [];
-            Array.prototype.forEach.call($$('.sg-lib'), function (box) {
-                if (box.checked && !box.disabled && box.getAttribute('data-id')) { ids.push(box.getAttribute('data-id')); }
+            $$('.sg-lib').forEach(function (box) {
+                if (box.checked && box.getAttribute('data-id')) { ids.push(box.getAttribute('data-id')); }
             });
             return ids;
         }
@@ -348,8 +458,8 @@ define([], function () {
         function applyScope() {
             var ids = selectedLibraryIds();
             var total = $$('.sg-lib').length;
-            // 全选 = 留空（等价于「全部库」，以后新增的库也自动纳入）
-            var payload = (total > 0 && ids.length === total) ? '' : ids.join(';');
+            // 不勾 或 全勾 都按「全部库」处理：留空以后新增的库也自动纳入
+            var payload = (total === 0 || ids.length === 0 || ids.length === total) ? '' : ids.join(';');
             libHint('保存范围…');
             serverPost('StrmGuard/Libraries/Scope', { Ids: payload }).then(function (r) {
                 var d = typeof r === 'string' ? JSON.parse(r) : r;
@@ -367,7 +477,13 @@ define([], function () {
         }
 
         function applyLibraryOptions() {
-            var ids = selectedLibraryIds();
+            // 勾了就按勾的来；一个都没勾 = 全部（只写可写的库，只读库会报错）
+            var boxes = $$('.sg-lib');
+            var checked = boxes.filter(function (b) { return b.checked; });
+            var pool = checked.length ? checked : boxes;
+            var ids = pool
+                .filter(function (b) { return b.getAttribute('data-writable') === '1' && b.getAttribute('data-id'); })
+                .map(function (b) { return b.getAttribute('data-id'); });
             var subLangs = $id('sgLibSubLangs');
             var metaLang = $id('sgLibMetaLang');
             var body = {
@@ -400,20 +516,6 @@ define([], function () {
         if (libSaveBtn) { libSaveBtn.onclick = applyScope; }
         var libApplyBtn = $id('sgLibApply');
         if (libApplyBtn) { libApplyBtn.onclick = applyLibraryOptions; }
-        var libAllBtn = $id('sgLibAll');
-        if (libAllBtn) {
-            libAllBtn.onclick = function () {
-                Array.prototype.forEach.call($$('.sg-lib'), function (box) {
-                    if (!box.disabled) { box.checked = true; }
-                });
-            };
-        }
-        var libNoneBtn = $id('sgLibNone');
-        if (libNoneBtn) {
-            libNoneBtn.onclick = function () {
-                Array.prototype.forEach.call($$('.sg-lib'), function (box) { box.checked = false; });
-            };
-        }
 
         // data-run / data-reset 由上面的 document 委托统一处理，这里不再逐个挂 onclick
 

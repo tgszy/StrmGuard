@@ -117,6 +117,44 @@
         border-bottom: 1px solid rgba(128,128,128,.22); padding: 8px 6px; text-align: left; vertical-align: top;
     }
     #StrmGuardPage .sg-table th { font-weight: 600; opacity: .8; white-space: nowrap; }
+
+    /* ── 媒体库多选下拉（对齐神医助手的「下拉勾选框」） ──
+       用行内展开而不是浮层，避免依赖具体主题底色；两种主题下都靠半透明灰自适应。 */
+    #StrmGuardPage .sg-ms-btn {
+        display: flex; align-items: center; gap: 8px; width: 100%; box-sizing: border-box;
+        padding: 10px 12px; border-radius: 6px; background: rgba(128,128,128,.12);
+        border: 1px solid rgba(128,128,128,.42); color: inherit; font: inherit;
+        cursor: pointer; text-align: left;
+    }
+    #StrmGuardPage .sg-ms-btn:focus { outline: none; border-color: #52b54b; }
+    #StrmGuardPage .sg-ms-text { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #StrmGuardPage .sg-ms-caret { flex: 0 0 auto; opacity: .55; font-size: .9em; }
+    #StrmGuardPage .sg-ms.open .sg-ms-btn { border-color: #52b54b; }
+    #StrmGuardPage .sg-ms.open .sg-ms-caret { transform: rotate(180deg); }
+    #StrmGuardPage .sg-ms-panel {
+        margin-top: 6px; padding: 8px; border-radius: 8px;
+        border: 1px solid rgba(128,128,128,.35); background: rgba(128,128,128,.08);
+    }
+    #StrmGuardPage .sg-ms-panel[hidden] { display: none; }
+    #StrmGuardPage .sg-ms-tools {
+        display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+        padding: 2px 2px 8px 2px; margin-bottom: 6px;
+        border-bottom: 1px solid rgba(128,128,128,.22);
+    }
+    #StrmGuardPage .sg-mini { padding: 5px 10px !important; font-size: .82em !important; }
+    #StrmGuardPage .sg-ms-count { margin-left: auto; font-size: .8em; opacity: .6; }
+    #StrmGuardPage .sg-ms-list { max-height: 264px; overflow-y: auto; }
+    #StrmGuardPage .sg-ms-item {
+        display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+        border-radius: 5px; cursor: pointer; font-size: .92em; line-height: 1.35;
+    }
+    #StrmGuardPage .sg-ms-item:hover { background: rgba(82,181,75,.12); }
+    #StrmGuardPage .sg-ms-item input[type=checkbox] {
+        width: 18px; height: 18px; margin: 0; flex: 0 0 auto; accent-color: #52b54b;
+    }
+    #StrmGuardPage .sg-ms-item span.sg-ms-name { flex: 1 1 auto; word-break: break-all; }
+    #StrmGuardPage .sg-ms-item em { font-style: normal; font-size: .78em; opacity: .5; flex: 0 0 auto; }
+    #StrmGuardPage .sg-ms-empty { padding: 12px 10px; font-size: .85em; opacity: .55; }
 </style>
 
 <div class="content-primary sg-wrap">
@@ -465,26 +503,47 @@
     <!-- ══════════ 4. 媒体库 ══════════ -->
     <div class="sg-panel" id="sgPanel-library">
 
-        <div class="sg-lead">先在「媒体库范围」勾选要治理的库，后面的批量设置与多版本合并都作用在同一批库上。全选 = 留空 = 全部库。</div>
+        <div class="sg-lead">先在「治理范围」的下拉里勾选要治理的库，后面的批量设置与多版本合并都作用在同一批库上。一个都不勾 = 全部库。</div>
 
         <div class="sg-sec">
             <h3>媒体库范围</h3>
             <div class="sg-hint">
-                入库 / 探测 / 刮削 / 字幕 / 补图 / 多版本 都只处理这里勾选的库。<b>全选 = 留空 = 全部库</b>（以后新增的库自动纳入）。
-                点「应用范围」立即生效，不用重启。
+                入库 / 探测 / 刮削 / 字幕 / 补图 / 多版本 都只处理这里勾选的库。<b>一个都不勾 = 全部库</b>（以后新增的库自动纳入）。
             </div>
-            <div class="sg-tblwrap">
-                <table class="sg-table">
-                    <thead><tr><th style="width:34px"></th><th>库名</th><th>类型</th><th>路径</th><th>实时监控</th><th>TMDb</th><th>原生多版本</th></tr></thead>
-                    <tbody id="sgLibRows"><tr><td colspan="7">读取中…</td></tr></tbody>
-                </table>
+
+            <div class="sg-field sg-wide">
+                <label class="sg-label" for="sgLibPickerBtn">治理范围（多选下拉）</label>
+                <div class="sg-ms" id="sgLibPicker">
+                    <button type="button" class="sg-ms-btn" id="sgLibPickerBtn" data-ms-toggle aria-expanded="false">
+                        <span class="sg-ms-text" id="sgLibPickerText">全部媒体库（未限制）</span>
+                        <span class="sg-ms-caret">▾</span>
+                    </button>
+                    <div class="sg-ms-panel" id="sgLibPickerPanel" hidden>
+                        <div class="sg-ms-tools">
+                            <button type="button" class="sg-btn secondary sg-mini" data-ms-all>全选</button>
+                            <button type="button" class="sg-btn secondary sg-mini" data-ms-none>清空</button>
+                            <span class="sg-ms-count" id="sgLibCount"></span>
+                        </div>
+                        <div class="sg-ms-list" id="sgLibList"><div class="sg-ms-empty">正在读取媒体库…</div></div>
+                    </div>
+                </div>
+                <div class="sg-hint">
+                    点开勾选要治理的库，勾选框右侧是库类型。不勾任何一个 = 全部库（含以后新增的）。
+                    改完点下面的「应用范围」立即写入，不用重启 Emby。
+                </div>
             </div>
+
             <div id="sgLibHint" class="sg-status"></div>
-            <div class="sg-toolbar" style="margin-top:12px">
-                <button type="button" class="sg-btn secondary" id="sgLibAll">全选</button>
-                <button type="button" class="sg-btn secondary" id="sgLibNone">清空（=全部库）</button>
+            <div class="sg-toolbar">
                 <button type="button" class="sg-btn secondary" id="sgLibReload">重新读取</button>
                 <button type="button" class="sg-btn secondary" id="sgLibSave">应用范围</button>
+            </div>
+
+            <div class="sg-tblwrap">
+                <table class="sg-table">
+                    <thead><tr><th>库名</th><th>类型</th><th>路径</th><th>实时监控</th><th>TMDb</th><th>原生多版本</th></tr></thead>
+                    <tbody id="sgLibRows"><tr><td colspan="6">读取中…</td></tr></tbody>
+                </table>
             </div>
         </div>
 
