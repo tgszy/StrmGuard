@@ -548,6 +548,31 @@ define([], function () {
             }, 400);
         }
 
+        // 0.1.29：「仅电影 / 仅剧集」——按库类型一键收窄治理范围。
+        // 不是筛显示，而是真的改写勾选并立即保存，跟手点勾选框同一个结果。
+        function pickByType(type) {
+            if (!sgLibraries.length) {
+                libHint('还没读到媒体库，先点「重新读取」');
+                return;
+            }
+            var ids = [];
+            sgLibraries.forEach(function (lib) {
+                if ((lib.type || '').toLowerCase() === type) { ids.push(lib.id); }
+            });
+            if (!ids.length) {
+                libHint('这台 Emby 上没有「' + typeText(type) + '」类型的库');
+                return;
+            }
+            libHint('正在改成「仅' + typeText(type) + '」…');
+            // 若这一类型刚好等于全部库，就归一成「全部库」（空范围），跟手动全勾一致
+            sgScope = (ids.length === sgLibraries.length) ? [] : ids;
+            applyModelToChecks();
+            renderLibTargetLine();
+            saveScope(true).then(function () {
+                libHint('已只选「' + typeText(type) + '」：' + ids.length + ' 个库（已保存）');
+            });
+        }
+
         function saveScope(silent) {
             var payload = (sgScope || []).join(';');
             if (!silent) { libHint('保存范围…'); }
@@ -582,6 +607,21 @@ define([], function () {
         }
 
         // 媒体库当前状态表（第四页）：勾选列 + 可写标识 + 关键设置
+        // 0.1.29：库类型显示成人话。Emby 内部叫 movies / tvshows，界面上不该让用户猜。
+        function typeText(t) {
+            switch ((t || '').toLowerCase()) {
+                case 'movies': return '电影';
+                case 'tvshows': return '剧集';
+                case 'music': return '音乐';
+                case 'books': return '图书';
+                case 'musicvideos': return '音乐视频';
+                case 'homevideos': return '家庭视频';
+                case 'boxsets': return '合集';
+                case 'mixed': return '混合';
+                default: return t || '-';
+            }
+        }
+
         function renderLibTable() {
             var tbody = $id('sgLibRows');
             if (!tbody) { return; }
@@ -603,7 +643,7 @@ define([], function () {
                     : '<span class="sg-badge warn">只读</span>';
                 tr.innerHTML = '<td class="sg-ck"><input type="checkbox" class="sg-lib2" /></td>' +
                     '<td>' + (lib.name || '') + '</td>' +
-                    '<td>' + (lib.type || '-') + '</td>' +
+                    '<td>' + typeText(lib.type) + '</td>' +
                     '<td>' + wr + '</td>' +
                     '<td style="max-width:320px;word-break:break-all">' + ((lib.paths || []).join('<br/>') || '-') + '</td>' +
                     '<td>' + onOff(lib.realtime) + '</td>' +
@@ -682,7 +722,7 @@ define([], function () {
                 name.textContent = lib.name || ('库 ' + lib.id);
 
                 var type = document.createElement('em');
-                type.textContent = (lib.type || '-') + (lib.writable ? '' : ' · 只读');
+                type.textContent = typeText(lib.type) + (lib.writable ? '' : ' · 只读');
 
                 item.appendChild(box);
                 item.appendChild(name);
@@ -935,9 +975,21 @@ define([], function () {
 
         // ─────────────── 出站代理测试 ───────────────
 
-        function testProxy(direct) {
+        // 0.1.29：地址规范化（前端先做一遍，避免用户漏 http:// 时看着像「代理坏了」）。
+        // 真正的规范化在后端 OutboundProxy.Normalize，这里只是让输入框里的值先变得像样。
+        function normalizeProxyInput(raw) {
+            var v = (raw || '').replace(/^[\s"'“”]+|[\s"'“”]+$/g, '');
+            if (!v) { return ''; }
+            if (/^socks/i.test(v)) { return v; }          // socks 交给后端提示「只支持 HTTP」
+            if (!/^https?:\/\//i.test(v)) { v = 'http://' + v.replace(/^\/+/, ''); }
+            return v;
+        }
+
+        function testProxy(direct, presetUrl) {
             var urlInput = $id('OutboundProxyUrl');
-            var proxyUrl = urlInput ? (urlInput.value || '').trim() : '';
+            var proxyUrl = (typeof presetUrl === 'string')
+                ? presetUrl
+                : (urlInput ? (urlInput.value || '').trim() : '');
             var out = $id('sgProxyResult');
             var btn = $id(direct ? 'sgProxyTestDirect' : 'sgProxyTest');
             if (btn) { btn.disabled = true; }
@@ -961,8 +1013,15 @@ define([], function () {
                     var head = ok ? '可用' : '不可用';
                     var tail = [];
                     if (d && d.status) { tail.push('HTTP ' + d.status); }
-                    tail.push(d && d.proxied ? '经代理 ' + (d.proxyUrl || '') : '直连');
-                    if (!ok && d && d.message) { tail.push(d.message); }
+                    if (d && d.proxied) {
+                        tail.push('经代理 ' + (d.proxyUrl || proxyUrl || ''));
+                    } else if (direct) {
+                        tail.push('直连（不用代理）');
+                    } else {
+                        tail.push('没走代理');
+                    }
+                    if (d && d.message) { tail.push(d.message); }
+                    else if (!ok) { tail.push('后端没给原因，查 Emby 日志'); }
                     out.textContent = head + '，延迟 ' + ms + ' ms（' + tail.join('，') + '）';
                     out.style.color = ok ? '#5fbf7f' : '#e06b6b';
                 }
@@ -970,6 +1029,39 @@ define([], function () {
             }, function () {
                 if (out) {
                     out.textContent = '不可用：请求没发出去（查看 Emby 日志）';
+                    out.style.color = '#e06b6b';
+                }
+                if (btn) { btn.disabled = false; }
+            });
+        }
+
+        // 0.1.29：「应用」= 保存地址 → 接管 Emby 内置抓取器 → 顺手验证一次链路。
+        // 以前这儿叫「测试」，测完什么也没存，用户得自己再去点保存，容易以为「测通了却没生效」。
+        function applyProxy() {
+            var urlInput = $id('OutboundProxyUrl');
+            var out = $id('sgProxyResult');
+            var btn = $id('sgProxyTest');
+            var url = normalizeProxyInput(urlInput ? urlInput.value : '');
+            if (urlInput) { urlInput.value = url; }
+
+            if (btn) { btn.disabled = true; }
+            if (out) {
+                out.textContent = '正在保存并应用到内置抓取器…';
+                out.style.color = '';
+            }
+
+            // save() 内部：写回插件配置 → 立刻 applyProviderProxy() 打补丁 → 刷新库列表
+            save(true).then(function () {
+                if (out) {
+                    out.textContent = '已保存，正在验证链路…';
+                    out.style.color = '';
+                }
+                loadProviderProxyState();
+                testProxy(false, url);
+                setTimeout(function () { if (btn) { btn.disabled = false; } }, 300);
+            }, function () {
+                if (out) {
+                    out.textContent = '应用失败：配置没保存上（查看 Emby 日志）';
                     out.style.color = '#e06b6b';
                 }
                 if (btn) { btn.disabled = false; }
@@ -1580,6 +1672,11 @@ define([], function () {
         var libNoneBtn = $id('sgLibNone');
         if (libNoneBtn) { libNoneBtn.onclick = function () { setAllChecks(false); commitScope(); }; }
 
+        var libOnlyMovie = $id('sgLibOnlyMovie');
+        if (libOnlyMovie) { libOnlyMovie.onclick = function () { pickByType('movies'); }; }
+        var libOnlyTv = $id('sgLibOnlyTv');
+        if (libOnlyTv) { libOnlyTv.onclick = function () { pickByType('tvshows'); }; }
+
         var fetchMovieSave = $id('sgFetchMovieSave');
         if (fetchMovieSave) { fetchMovieSave.onclick = function () { saveFetcherOrder('Movie'); }; }
         var fetchTvSave = $id('sgFetchTvSave');
@@ -1611,7 +1708,7 @@ define([], function () {
         if (verBtn) { verBtn.onclick = function () { loadVersion(true); }; }
 
         var proxyBtn = $id('sgProxyTest');
-        if (proxyBtn) { proxyBtn.onclick = function () { testProxy(false); }; }
+        if (proxyBtn) { proxyBtn.onclick = function () { applyProxy(); }; }
         var proxyDirectBtn = $id('sgProxyTestDirect');
         if (proxyDirectBtn) { proxyDirectBtn.onclick = function () { testProxy(true); }; }
 

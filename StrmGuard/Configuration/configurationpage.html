@@ -420,12 +420,14 @@
                 </div>
                 <div class="sg-card-row">
                     <input type="text" id="OutboundProxyUrl" placeholder="http://192.168.0.111:20171" />
-                    <button type="button" class="sg-btn sg-btn-ghost" id="sgProxyTest">测试</button>
+                    <button type="button" class="sg-btn sg-btn-ghost" id="sgProxyTest">应用</button>
                     <button type="button" class="sg-btn sg-btn-ghost" id="sgProxyTestDirect">直连对照</button>
                 </div>
                 <div class="sg-hint" id="sgProxyResult">
-                    点「测试」会用输入框里的地址（未保存也生效）请求一次 <code>api.themoviedb.org/3/configuration</code>，
-                    直接告诉你能不能通、走没走代理、耗时多少。「直连对照」用来确认代理是不是真的必要。
+                    点「应用」一件事做完：把输入框里的地址写进插件配置 → 立刻接管 Emby 内置抓取器 → 请求一次
+                    <code>api.themoviedb.org/3/configuration</code> 验证通不通，结果和耗时直接显示在下面。
+                    地址漏写 <code>http://</code> 会自动补上；只支持 HTTP 代理，填 socks5 会明确提示。
+                    「直连对照」是不经代理再试一次，用来确认代理是不是真的必要（国内直连 TMDB 基本不通，看到不可用是正常的）。
                 </div>
                 <div class="sg-card-row">
                     <span class="sg-status" id="sgProxyProviderState">读取中…</span>
@@ -1093,6 +1095,8 @@
             <div class="sg-toolbar">
                 <button type="button" class="sg-btn secondary" id="sgLibReload2">重新读取</button>
                 <button type="button" class="sg-btn secondary" id="sgLibAll">全选</button>
+                <button type="button" class="sg-btn secondary" id="sgLibOnlyMovie">仅电影</button>
+                <button type="button" class="sg-btn secondary" id="sgLibOnlyTv">仅剧集</button>
                 <button type="button" class="sg-btn secondary" id="sgLibSave2">保存勾选</button>
             </div>
             <div class="sg-tblwrap">
