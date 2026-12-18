@@ -1,8 +1,9 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Xml.Serialization;
+using MediaBrowser.Model.Logging;
 
 namespace StrmGuard.Core
 {
@@ -77,6 +78,11 @@ namespace StrmGuard.Core
     public sealed class StrmStateStore
     {
         private readonly object _sync = new object();
+
+        /// <summary>写盘互斥：两个 Save 并发时会抢同一个 .tmp，先挪走的那个让后一个 Replace 找不到源文件。</summary>
+        private readonly object _saveSync = new object();
+
+        private readonly ILogger _logger;
         private readonly Dictionary<string, StrmRecord> _map =
             new Dictionary<string, StrmRecord>(StringComparer.OrdinalIgnoreCase);
 
@@ -88,9 +94,10 @@ namespace StrmGuard.Core
         /// <summary>上次成功写盘的时间（UTC ticks），用于节流。</summary>
         private long _lastSaveTicks;
 
-        public StrmStateStore(string filePath)
+        public StrmStateStore(string filePath, ILogger logger = null)
         {
             _filePath = filePath;
+            _logger = logger;
             Load();
         }
 
@@ -201,9 +208,14 @@ namespace StrmGuard.Core
                     }
                 }
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // 状态文件坏了不影响主流程，下一次保存会重建
+                // 状态文件坏了不影响主流程，下一次保存会重建；但必须留痕，
+                // 否则「重启后记录全丢」在日志里查不到任何线索。
+                if (_logger != null)
+                {
+                    _logger.Warn("STRM Guard: 状态库读取失败，从空库重建：{0}", ex.Message);
+                }
             }
         }
 
@@ -253,59 +265,94 @@ namespace StrmGuard.Core
                 return;
             }
 
-            List<StrmRecord> snapshot;
-            lock (_sync)
+            // 0.1.31：写盘整段串行化。以前两个线程同时进来会抢同一个 .tmp，
+            // 一个挪走临时文件后另一个的 File.Replace 就抛「找不到源文件」，
+            // 而且这个异常只会把 _dirty 置回 true，表面看不出问题、实际一直写不进去。
+            lock (_saveSync)
             {
-                snapshot = _map.Values.ToList();
-            }
-
-            try
-            {
-                var dir = Path.GetDirectoryName(_filePath);
-                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                List<StrmRecord> snapshot;
+                lock (_sync)
                 {
-                    Directory.CreateDirectory(dir);
+                    snapshot = _map.Values.ToList();
                 }
 
-                var file = new StrmStateFile { Items = snapshot };
-                var serializer = new XmlSerializer(typeof(StrmStateFile));
-                var temp = _filePath + ".tmp";
-
-                using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+                string temp = null;
+                try
                 {
-                    serializer.Serialize(stream, file);
-                }
-
-                if (File.Exists(_filePath))
-                {
-                    try
+                    var dir = Path.GetDirectoryName(_filePath);
+                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                     {
-                        File.Replace(temp, _filePath, null, true);
+                        Directory.CreateDirectory(dir);
                     }
-                    catch (Exception)
+
+                    var file = new StrmStateFile { Items = snapshot };
+                    var serializer = new XmlSerializer(typeof(StrmStateFile));
+                    // 唯一临时名：即使真有漏网的并发写，也不会互相覆盖
+                    temp = _filePath + "." + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp";
+
+                    using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
                     {
-                        // 某些网络文件系统不支持 Replace，退回删+改名
-                        File.Delete(_filePath);
+                        serializer.Serialize(stream, file);
+                        stream.Flush(true);
+                    }
+
+                    if (File.Exists(_filePath))
+                    {
+                        try
+                        {
+                            File.Replace(temp, _filePath, null, true);
+                            temp = null;
+                        }
+                        catch (Exception)
+                        {
+                            // 某些网络文件系统不支持 Replace，退回删+改名
+                            File.Delete(_filePath);
+                            File.Move(temp, _filePath);
+                            temp = null;
+                        }
+                    }
+                    else
+                    {
                         File.Move(temp, _filePath);
+                        temp = null;
+                    }
+
+                    lock (_sync)
+                    {
+                        _dirty = false;
+                        _lastSaveTicks = DateTime.UtcNow.Ticks;
                     }
                 }
-                else
+                catch (Exception ex)
                 {
-                    File.Move(temp, _filePath);
-                }
+                    // 保存失败保持脏标记，下一轮再试（SaveIfDue 会重试）
+                    lock (_sync)
+                    {
+                        _dirty = true;
+                    }
 
-                lock (_sync)
-                {
-                    _dirty = false;
-                    _lastSaveTicks = DateTime.UtcNow.Ticks;
+                    if (_logger != null)
+                    {
+                        _logger.Warn("STRM Guard: 状态库写盘失败（{0} 条），下一轮重试：{1}",
+                            snapshot.Count, ex.Message);
+                    }
                 }
-            }
-            catch (Exception)
-            {
-                // 保存失败保持脏标记，下一轮再试（SaveIfDue 会重试）
-                lock (_sync)
+                finally
                 {
-                    _dirty = true;
+                    if (temp != null)
+                    {
+                        try
+                        {
+                            if (File.Exists(temp))
+                            {
+                                File.Delete(temp);
+                            }
+                        }
+                        catch (Exception)
+                        {
+                            // 临时文件清不掉不影响正确性
+                        }
+                    }
                 }
             }
         }

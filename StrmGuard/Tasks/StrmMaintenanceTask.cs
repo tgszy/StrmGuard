@@ -36,7 +36,7 @@ namespace StrmGuard.Tasks
 
         public string Name
         {
-            get { return "STRM 服务端体检与内存回收"; }
+            get { return "STRM 服务端优化与内存回收"; }
         }
 
         public string Key
@@ -54,12 +54,19 @@ namespace StrmGuard.Tasks
             get { return "STRM Guard"; }
         }
 
+        private static int ResolveHour()
+        {
+            var hour = Plugin.Settings.MaintenanceHour;
+            return hour < 0 || hour > 23 ? 4 : hour;
+        }
+
         public IEnumerable<TaskTriggerInfo> GetDefaultTriggers()
         {
             var trigger = new TaskTriggerInfo
             {
                 Type = TaskTriggerInfo.TriggerDaily,
-                TimeOfDayTicks = TimeSpan.FromHours(4).Ticks,
+                // 0.1.31：时间改成可配（首页「播放感知与每日维护」里的下拉 + 应用按钮）
+            TimeOfDayTicks = TimeSpan.FromHours(ResolveHour()).Ticks,
                 MaxRuntimeTicks = TimeSpan.FromMinutes(30).Ticks
             };
 
@@ -68,9 +75,11 @@ namespace StrmGuard.Tasks
 
         public Task Execute(CancellationToken cancellationToken, IProgress<double> progress)
         {
+            progress = StrmGuard.Core.ProgressThrottle.Wrap(progress);
+
             var cfg = Plugin.Settings;
             var runtime = StrmGuardRuntime.Current;
-            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.PluginDataFolder);
 
             if (!cfg.EnableMaintenance)
             {
@@ -90,7 +99,7 @@ namespace StrmGuard.Tasks
             foreach (var item in health.Items)
             {
                 report.AppendLine(string.Format("[{0}] {1}: 当前 {2} → 建议 {3}  {4}",
-                    item.SafeToApply ? "可自动应用" : "仅建议", item.Label, item.Current, item.Recommended, item.Reason));
+                    item.ApplyMode == "重启" ? "重启生效" : "立即生效", item.Label, item.Current, item.Recommended, item.Reason));
             }
 
             foreach (var warning in health.Warnings)

@@ -1,9 +1,10 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Model.Plugins;
+using MediaBrowser.Model.Tasks;
 using MediaBrowser.Model.Serialization;
 
 namespace StrmGuard
@@ -16,6 +17,18 @@ namespace StrmGuard
     {
         public static Plugin Instance { get; private set; }
 
+        /// <summary>
+        /// Emby 的计划任务管理器，由 StrmGuardService 在启动时注入（插件构造函数拿不到它）。
+        /// 用途只有一个：保存配置后把「每日维护时间」同步到计划任务触发器上。
+        /// </summary>
+        internal static ITaskManager TaskManager { get; set; }
+
+        /// <summary>
+        /// Configuration 为空时的只读兜底。0.1.31 之前这里是每次 new 一个，
+        /// 谁拿到它就写进去什么都不会保存（写的是临时对象），排查起来极费劲。
+        /// </summary>
+        private static readonly PluginConfiguration Fallback = new PluginConfiguration();
+
         private readonly Guid _id = new Guid("9f2c1d5a-6b34-4c8e-9a11-7d3f0c2b6a41");
 
         /// <summary>
@@ -25,7 +38,11 @@ namespace StrmGuard
         /// </summary>
         private readonly string _dataFolder;
 
-        public new string DataFolderPath
+        /// <summary>
+        /// 插件自己的数据目录。0.1.31 改名：以前用 <c>new</c> 掩盖了 BasePlugin.DataFolderPath，
+        /// 同一个名字在插件内和 Emby 内部指向不同目录，语义容易混。
+        /// </summary>
+        public string PluginDataFolder
         {
             get { return _dataFolder; }
         }
@@ -105,8 +122,97 @@ namespace StrmGuard
         {
             get
             {
-                var p = Instance;
-                return p == null ? new PluginConfiguration() : p.Configuration ?? new PluginConfiguration();
+                // 0.1.31：以前是每次 new 一个默认配置返回，谁写到返回值里都会静默丢弃。
+                // 现在固定返回同一个兜底实例，并且把「配置还没加载好」这种瞬间异常也吃掉，
+                // 不能让插件自己的配置读取把 Emby 的接口打成 400。
+                try
+                {
+                    var p = Instance;
+                    var cfg = p == null ? null : p.Configuration;
+                    return cfg ?? Fallback;
+                }
+                catch (Exception)
+                {
+                    return Fallback;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 保存配置后把「每日维护时间」写进 Emby 计划任务的触发器。
+        /// 页面上的「应用」按钮走的就是这条链路：保存配置 → 这里重写触发器。
+        /// </summary>
+        public override void UpdateConfiguration(BasePluginConfiguration configuration)
+        {
+            // 页面输入框、接口 POST、手改配置文件都可能塞进越界值，统一在落盘前收一次边界
+            var cfg = configuration as PluginConfiguration;
+            if (cfg != null)
+            {
+                cfg.Sanitize();
+            }
+
+            base.UpdateConfiguration(configuration);
+            ApplyMaintenanceHour();
+        }
+
+        /// <summary>
+        /// 按配置里的 MaintenanceHour 重写「每日维护」任务的每日触发器。
+        /// 拿不到计划任务管理器时静默跳过（不影响配置本身已经保存）。
+        /// </summary>
+        public void ApplyMaintenanceHour()
+        {
+            try
+            {
+                var manager = TaskManager;
+                if (manager == null)
+                {
+                    return;
+                }
+
+                var workers = manager.ScheduledTasks;
+                if (workers == null)
+                {
+                    return;
+                }
+
+                var hour = 4;
+                try
+                {
+                    var cfg = Configuration;
+                    if (cfg != null)
+                    {
+                        hour = cfg.MaintenanceHour;
+                    }
+                }
+                catch (Exception)
+                {
+                }
+
+                if (hour < 0 || hour > 23)
+                {
+                    hour = 4;
+                }
+
+                foreach (var worker in workers)
+                {
+                    if (worker == null || !(worker.ScheduledTask is StrmGuard.Tasks.StrmMaintenanceTask))
+                    {
+                        continue;
+                    }
+
+                    worker.Triggers = new[]
+                    {
+                        new TaskTriggerInfo
+                        {
+                            Type = TaskTriggerInfo.TriggerDaily,
+                            TimeOfDayTicks = TimeSpan.FromHours(hour).Ticks
+                        }
+                    };
+                    worker.ReloadTriggerEvents();
+                }
+            }
+            catch (Exception)
+            {
             }
         }
     }

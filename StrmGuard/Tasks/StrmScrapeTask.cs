@@ -145,7 +145,7 @@ namespace StrmGuard.Tasks
 
         public string Description
         {
-            get { return "用 TMDB 中文数据为 STRM 条目生成 NFO 与海报，写完通知 Emby 读取本地元数据。"; }
+            get { return "用 TMDB 中文数据补简介、标题与海报（可回退豆瓣），按开关决定是否写 NFO，写完通知 Emby 读取本地元数据。"; }
         }
 
         public string Category
@@ -168,9 +168,11 @@ namespace StrmGuard.Tasks
 
         public async Task Execute(CancellationToken cancellationToken, IProgress<double> progress)
         {
+            progress = StrmGuard.Core.ProgressThrottle.Wrap(progress);
+
             var cfg = Plugin.Settings;
             var runtime = StrmGuardRuntime.Current;
-            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.PluginDataFolder);
 
             if (!cfg.EnableScrape)
             {
@@ -202,15 +204,17 @@ namespace StrmGuard.Tasks
             _doubanBreakerLogged = false;
 
             // 0.1.29：限速器按轮建，配额每轮重置（不再靠每条固定 sleep）
-            _scrapeGate = new RateGate(cfg.ScrapePerMinute < 1 ? 1 : cfg.ScrapePerMinute);
-            _doubanGate = new RateGate(cfg.DoubanPerMinute < 1 ? 6 : cfg.DoubanPerMinute);
+            // 0.1.31：改成「配置没变就复用」——电影阶段与剧集阶段必须共用同一个令牌桶，
+            // 以前两段各 new 一个，实际出站速率是设定值的 2 倍，调大 ScrapePerMinute 最容易撞 429。
+            _scrapeGate = EnsureGate(_scrapeGate, cfg.ScrapePerMinute);
+            _doubanGate = EnsureGate(_doubanGate, cfg.DoubanPerMinute < 1 ? 6 : cfg.DoubanPerMinute);
 
-            // 0.1.21：把「代理服务器」的作用范围铺到 Emby 内置抓取器（与神医助手同口径）。
+            // 0.1.21：把「代理服务器」的作用范围铺到 Emby 内置元数据获取器。
             // 之后 Emby 原生的 TheMovieDb 刮削（简介/演员/季海报）也会走代理，不再全是直连报错。
             Proxy.ProviderProxy.Apply(_appHost, _providerManager, _logger, "scrape");
 
             // ---- 0.1.20：剧集（Series）这一层先刮 ----
-            // Emby 自带的 TheMovieDb 抓取器在墙内直连不通（日志里全是 "Error in TheMovieDb"），
+            // Emby 自带的 TheMovieDb 元数据获取器在墙内直连不通（日志里全是 "Error in TheMovieDb"），
             // 所以剧集海报/元数据只能由插件自己走代理取；Series 阶段用独立预算，不抢 strm 的名额。
             await ScrapeSeriesAsync(client, cfg, stateStore, progress, cancellationToken).ConfigureAwait(false);
 
@@ -282,9 +286,9 @@ namespace StrmGuard.Tasks
                 items = items.Take(maxPerRun).ToList();
             }
 
-            var perMinute = cfg.ScrapePerMinute < 1 ? 1 : cfg.ScrapePerMinute;
-            _scrapeGate = new RateGate(perMinute);
-            _doubanGate = new RateGate(cfg.DoubanPerMinute < 1 ? 6 : cfg.DoubanPerMinute);
+            // 剧集阶段复用同一个令牌桶：电影 + 剧集合起来才是 ScrapePerMinute 的真实额度
+            _scrapeGate = EnsureGate(_scrapeGate, cfg.ScrapePerMinute);
+            _doubanGate = EnsureGate(_doubanGate, cfg.DoubanPerMinute < 1 ? 6 : cfg.DoubanPerMinute);
 
             // 0.1.29：并发刮削。以前是「串行 + 每条 sleep(60000/ScrapePerMinute)」，
             // 实测 20 秒/条，470 条要两个多小时；瓶颈其实不是带宽，是排队等配额。
@@ -300,7 +304,7 @@ namespace StrmGuard.Tasks
 
             if (concurrency > 1)
             {
-                _logger.Info("STRM Guard: 本轮并发 {0} 条，限速 {1} 条/分钟", concurrency, perMinute);
+                _logger.Info("STRM Guard: 本轮并发 {0} 条，限速 {1} 条/分钟（电影+剧集共用同一配额）", concurrency, cfg.ScrapePerMinute < 1 ? 1 : cfg.ScrapePerMinute);
             }
 
             using (var seats = new SemaphoreSlim(concurrency, concurrency))
@@ -397,6 +401,18 @@ namespace StrmGuard.Tasks
         /// 剧集是否落在「剧集刮削范围」内。多选时是「或」关系：命中任意一条就刮。
         /// 勾什么刮什么：一个都不勾就一部都不刮（不再退回「只刮没海报的」）。
         /// </summary>
+        /// <summary>同一个令牌桶复用：配置里的每分钟上限变了才重建（跨阶段共享配额）。</summary>
+        private static RateGate EnsureGate(RateGate gate, int perMinute)
+        {
+            var want = perMinute < 1 ? 1 : perMinute;
+            if (gate == null || gate.PerMinute != want)
+            {
+                return new RateGate(want);
+            }
+
+            return gate;
+        }
+
         private bool SeriesInScope(BaseItem series, string[] scopes)
         {
             if (scopes == null || scopes.Length == 0)
@@ -413,6 +429,12 @@ namespace StrmGuard.Tasks
             var hasThumb = images.Any(i => i != null && i.Type == ImageType.Thumb) ||
                            (dir.Length > 0 && (File.Exists(Path.Combine(dir, "thumb.jpg")) ||
                                                File.Exists(Path.Combine(dir, "landscape.jpg"))));
+            // 0.1.31：艺术图 = 背景图 fanart / backdrop（插件会真的去 TMDB 下这张图，所以这项不会永远命中）
+            var hasArt = images.Any(i => i != null && i.Type == ImageType.Backdrop) ||
+                         (dir.Length > 0 && (File.Exists(Path.Combine(dir, "fanart.jpg")) ||
+                                             File.Exists(Path.Combine(dir, "backdrop.jpg")) ||
+                                             File.Exists(Path.Combine(dir, "art.jpg")) ||
+                                             File.Exists(Path.Combine(dir, "fanart.png"))));
             var overview = (series.Overview ?? "").Trim();
             if (overview.Length == 0)
             {
@@ -431,6 +453,9 @@ namespace StrmGuard.Tasks
                         break;
                     case "nothumb":
                         if (!hasThumb) { return true; }
+                        break;
+                    case "noart":
+                        if (!hasArt) { return true; }
                         break;
                     case "nooverview":
                         if (!hasOverview) { return true; }
@@ -927,6 +952,13 @@ namespace StrmGuard.Tasks
 
             lock (_episodeGroupSync)
             {
+                // 上限保护：key 是 TMDB show id，长跑进程里只增不减（库大时能攒到几万条）。
+                // 满了就清空重建，代价只是多打几次剧集组接口。
+                if (_episodeGroupCache.Count >= 2000 && !_episodeGroupCache.ContainsKey(showId))
+                {
+                    _episodeGroupCache.Clear();
+                }
+
                 _episodeGroupCache[showId] = flat ?? new List<TmdbEpisode>();
                 return _episodeGroupCache[showId];
             }

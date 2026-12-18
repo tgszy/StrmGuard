@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -83,9 +83,11 @@ namespace StrmGuard.Tasks
 
         public async Task Execute(CancellationToken cancellationToken, IProgress<double> progress)
         {
+            progress = StrmGuard.Core.ProgressThrottle.Wrap(progress);
+
             var cfg = Plugin.Settings;
             var runtime = StrmGuardRuntime.Current;
-            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.PluginDataFolder);
 
             if (!cfg.EnablePosterFill)
             {

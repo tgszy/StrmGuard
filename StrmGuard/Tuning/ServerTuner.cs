@@ -18,6 +18,9 @@ namespace StrmGuard.Tuning
         public string Reason { get; set; }
         public bool SafeToApply { get; set; }
 
+        /// <summary>生效方式：立即（SaveConfiguration 后马上生效）/ 重启（要重启服务端才落地）。</summary>
+        public string ApplyMode { get; set; } = "立即";
+
         /// <summary>应用时写入的新值（字符串形式，便于统一处理）。</summary>
         public string ApplyValue { get; set; }
     }
@@ -128,6 +131,7 @@ namespace StrmGuard.Tuning
                 Reason = "库变大后这是唯一安全的整理姿势：停机由 Emby 自己做，跑完自动回 false；" +
                          "当前库 " + dbMb + " MB，碎片多时体积能缩 10%~30%",
                 SafeToApply = false,
+                ApplyMode = "重启",
                 ApplyValue = "1"
             });
 

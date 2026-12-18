@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Text;
 using MediaBrowser.Model.Logging;
@@ -16,7 +16,7 @@ namespace StrmGuard.Scrape
     ///   没命中 → 请求一次，结果落盘，以后都命中；
     ///   豆瓣确实没有这个条目 → 落一个占位目录（0_ 开头），以后不再重复请求。
     ///
-    /// 目录布局（与神医助手同思路，但不占用媒体库目录，放在插件数据目录下）：
+    /// 目录布局（不占用媒体库目录，放在插件数据目录下）：
     ///   &lt;插件数据目录&gt;/douban/tt0117381/all.json      命中缓存
     ///   &lt;插件数据目录&gt;/douban/0_tt0117381              占位：豆瓣查不到（空目录）
     ///   &lt;插件数据目录&gt;/douban/t_一级恐惧_1996/all.json 没有 IMDb id 时按「标题+年份」当 key

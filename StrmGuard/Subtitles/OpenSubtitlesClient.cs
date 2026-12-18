@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -25,9 +25,6 @@ namespace StrmGuard.Subtitles
         private readonly IJsonSerializer _json;
         private readonly ILogger _logger;
         private readonly CloudDriveGovernor _governor;
-
-        private string _token;
-        private DateTime _tokenExpiresUtc = DateTime.MinValue;
 
         public OpenSubtitlesClient(IHttpClient http, IJsonSerializer json, ILogger logger)
         {
@@ -153,48 +150,12 @@ namespace StrmGuard.Subtitles
             };
         }
 
-        private async Task EnsureTokenAsync(CancellationToken cancellationToken)
-        {
-            var cfg = Plugin.Settings;
-            if (string.IsNullOrWhiteSpace(cfg.OpenSubtitlesUsername) || string.IsNullOrWhiteSpace(cfg.OpenSubtitlesPassword))
-            {
-                return;
-            }
-
-            if (_token != null && DateTime.UtcNow < _tokenExpiresUtc)
-            {
-                return;
-            }
-
-            var payload = _json.SerializeToString(new OsLoginRequest
-            {
-                username = cfg.OpenSubtitlesUsername,
-                password = cfg.OpenSubtitlesPassword
-            });
-
-            var body = await RequestAsync(BaseUrl + "/login", "POST", payload, cancellationToken).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(body))
-            {
-                return;
-            }
-
-            var response = SafeDeserialize<OsLoginResponse>(body);
-            if (response != null && !string.IsNullOrWhiteSpace(response.token))
-            {
-                _token = response.token;
-                _tokenExpiresUtc = DateTime.UtcNow.AddHours(20);
-                _logger.Info("STRM Guard: OpenSubtitles 登录成功");
-            }
-        }
-
         /// <summary>
         /// 所有 OpenSubtitles 请求的唯一出口。Api-Key 按账号池轮询（未启用时只有主 key）。
-        /// 401/403/429 换下一把重试，最多 3 把。登录 token 属于账号、与 key 无关，这里不动。
+        /// 401/403/429 换下一把重试，最多 3 把。
         /// </summary>
         private async Task<string> RequestAsync(string url, string method, string jsonBody, CancellationToken cancellationToken)
         {
-            await EnsureTokenAsync(cancellationToken).ConfigureAwait(false);
-
             var cfg = Plugin.Settings;
             var keys = ApiKeyPool.Effective(cfg.OpenSubtitlesKeyPoolEnabled, cfg.OpenSubtitlesApiKey, cfg.OpenSubtitlesApiKeys);
             if (keys.Length == 0)
@@ -225,11 +186,6 @@ namespace StrmGuard.Subtitles
 
                 options.RequestHeaders["Api-Key"] = key;
                 options.RequestHeaders["Accept"] = "application/json";
-
-                if (!string.IsNullOrWhiteSpace(_token))
-                {
-                    options.RequestHeaders["Authorization"] = "Bearer " + _token;
-                }
 
                 if (!string.IsNullOrWhiteSpace(jsonBody))
                 {
@@ -320,18 +276,6 @@ namespace StrmGuard.Subtitles
         public string FileName { get; set; }
         public string Language { get; set; }
         public string ReleaseName { get; set; }
-    }
-
-    public sealed class OsLoginRequest
-    {
-        public string username { get; set; }
-        public string password { get; set; }
-    }
-
-    public sealed class OsLoginResponse
-    {
-        public string token { get; set; }
-        public int status { get; set; }
     }
 
     public sealed class OsDownloadRequest

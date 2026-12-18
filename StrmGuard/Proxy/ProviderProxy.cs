@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -18,21 +18,21 @@ using MediaBrowser.Model.Logging;
 namespace StrmGuard.Proxy
 {
     /// <summary>
-    /// 把「代理服务器」的作用范围扩到 Emby 服务器自己的出站请求 —— 与神医助手（Strm Assistant）同口径。
+    /// 把「代理服务器」的作用范围扩到 Emby 服务器自己的出站请求。
     ///
-    /// 为什么必须这么做：Emby 内置的 TheMovieDb 抓取器用自己的 <see cref="IHttpClient"/> 直连
+    /// 为什么必须这么做：Emby 内置的 TheMovieDb 元数据获取器用自己的 <see cref="IHttpClient"/> 直连
     /// api.themoviedb.org / image.tmdb.org。墙内直连不通时，日志里只会反复出现
     /// <c>Error App: Error in TheMovieDb</c>，条目拿不到简介/演员/海报 —— 这是「媒体库一张海报都没有」
     /// 的根因之一。插件自己的 OutboundProxy 管不到它，因为那是另一个 HttpClient 实例。
     ///
-    /// 做法（照搬神医助手的方案）：用反射找到内置抓取器实例上的 <c>HttpClient</c> 字段，
+    /// 做法：用反射找到内置元数据获取器实例上的 <c>HttpClient</c> 字段，
     /// 把一个「遇到公网地址就走代理、遇到内网地址就直连」的装饰器塞进去。Emby 侧代码零改动，
-    /// 抓取器仍以为自己拿的是原生 IHttpClient。抓取器实例分两处：
+    /// 元数据获取器仍以为自己拿的是原生 IHttpClient。元数据获取器实例分两处：
     ///   1. 容器里的导出（<c>ApplicationHost.GetExports&lt;IMetadataProvider|IImageProvider&gt;()</c>）；
     ///   2. ProviderManager 单例里真正干活的 <c>_metadataProviders</c> 数组 / <c>ImageProviders</c> 属性
     ///      —— 4.10.2 上两者可能不是同一批对象，所以两处都补。
     ///
-    /// 作用范围与神医助手一致：
+    /// 作用范围：
     ///   - 全局模式（默认）：除内网/环回以外的所有 http(s) 出站请求都走代理；
     ///   - 白名单模式：只有名单里的域名走代理；
     ///   - 内网（<c>192.168.</c> / <c>10.</c> / <c>172.16-31</c> / <c>127.</c> / <c>localhost</c> / 无点主机名）
@@ -50,9 +50,85 @@ namespace StrmGuard.Proxy
 
         private static readonly object Sync = new object();
 
-        /// <summary>被补丁过的实例 → 它原来的 IHttpClient（用于关掉代理时还原）。</summary>
-        private static readonly Dictionary<object, IHttpClient> Originals =
-            new Dictionary<object, IHttpClient>(ReferenceComparer.Instance);
+        /// <summary>
+        /// 被补丁过的实例 → 它原来的 IHttpClient（用于关掉代理时还原）。
+        /// 0.1.31：key 换成弱引用。以前强引用 provider 实例，Emby 重建 provider（换库、重扫、重载插件）后
+        /// 旧实例永远释放不掉，长跑内存缓慢爬升。
+        /// </summary>
+        private static readonly Dictionary<WeakKey, IHttpClient> Originals =
+            new Dictionary<WeakKey, IHttpClient>();
+
+        /// <summary>只按对象身份相等的弱引用 key。</summary>
+        private sealed class WeakKey : IEquatable<WeakKey>
+        {
+            private readonly WeakReference _ref;
+            private readonly int _hash;
+
+            public WeakKey(object target)
+            {
+                _ref = new WeakReference(target);
+                _hash = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(target);
+            }
+
+            public object Target
+            {
+                get { return _ref.IsAlive ? _ref.Target : null; }
+            }
+
+            public bool Equals(WeakKey other)
+            {
+                if (other == null)
+                {
+                    return false;
+                }
+
+                var a = Target;
+                var b = other.Target;
+                if (a == null || b == null)
+                {
+                    return false;
+                }
+
+                return ReferenceEquals(a, b);
+            }
+
+            public override bool Equals(object obj)
+            {
+                return Equals(obj as WeakKey);
+            }
+
+            public override int GetHashCode()
+            {
+                return _hash;
+            }
+        }
+
+        private static void PruneOriginals()
+        {
+            List<WeakKey> dead = null;
+            foreach (var key in Originals.Keys)
+            {
+                if (key.Target == null)
+                {
+                    if (dead == null) { dead = new List<WeakKey>(); }
+                    dead.Add(key);
+                }
+            }
+
+            if (dead != null)
+            {
+                foreach (var key in dead)
+                {
+                    Originals.Remove(key);
+                }
+            }
+        }
+
+        private static void SetOriginal(object provider, IHttpClient client)
+        {
+            PruneOriginals();
+            Originals[new WeakKey(provider)] = client;
+        }
 
         private static int _patched;
         private static string _lastMessage = "";
@@ -138,7 +214,23 @@ namespace StrmGuard.Proxy
                 {
                     if (!IsConfigured)
                     {
+                        var wasPatched = _patched;
                         UnpatchLocked(reason + "·代理关闭");
+
+                        // 从来没有打过补丁时 UnpatchLocked 会走「Originals.Count == 0」提前返回、不写 message，
+                        // 前端拿到的就是空字符串，用户点「应用」看起来像没反应。这里补一条明确的。
+                        if (wasPatched == 0)
+                        {
+                            var cfg = Plugin.Settings;
+                            var configuredUrl = cfg == null ? "" : (cfg.OutboundProxyUrl ?? "").Trim();
+
+                            _lastMessage = string.IsNullOrEmpty(configuredUrl)
+                                ? "未覆盖任何内置元数据获取器：局域网代理没有启用，代理地址也是空的。请先填代理地址、打开「启用局域网代理服务器」并保存，再点这里"
+                                : "未覆盖任何内置元数据获取器：「启用局域网代理服务器」开关是关闭状态。请先打开这个开关并保存，再点这里";
+                            _lastTicks = DateTime.UtcNow.Ticks;
+                            LogWarn("STRM Guard: " + _lastMessage);
+                        }
+
                         return;
                     }
 
@@ -158,17 +250,17 @@ namespace StrmGuard.Proxy
                     }
 
                     // 同一批实例既在容器导出里、也在 ProviderManager 集合里，EMBY 的 DI 还会给两处各解析一份实例，
-                    // 所以按「抓取器类型」去重计数 —— 用户看到的是「覆盖了 13 个抓取器」，不是 26 个实例
+                    // 所以按「元数据获取器类型」去重计数 —— 用户看到的是「覆盖了 13 个元数据获取器」，不是 26 个实例
                     var distinctCount = patched.Select(p => p.GetType().Name).Distinct().Count();
                     _patched = distinctCount;
                     _lastTicks = DateTime.UtcNow.Ticks;
-                    _lastMessage = string.Format("作用范围已覆盖 {0} 个内置抓取器（扫描 {1} 个，{2}）", distinctCount, seen, reason);
+                    _lastMessage = string.Format("作用范围已覆盖 {0} 个内置元数据获取器（扫描 {1} 个，{2}）", distinctCount, seen, reason);
                     LogInfo("STRM Guard: " + _lastMessage);
                 }
                 catch (Exception ex)
                 {
                     _lastMessage = "补丁失败：" + ex.Message;
-                    LogWarn("STRM Guard: 内置抓取器代理补丁失败 - " + ex.Message);
+                    LogWarn("STRM Guard: 内置元数据获取器代理补丁失败 - " + ex.Message);
                 }
             }
         }
@@ -192,7 +284,7 @@ namespace StrmGuard.Proxy
             }
             catch (Exception ex)
             {
-                LogDebug("STRM Guard: 读取元数据抓取器导出失败 - " + ex.Message);
+                LogDebug("STRM Guard: 读取元数据元数据获取器导出失败 - " + ex.Message);
             }
 
             try
@@ -205,7 +297,7 @@ namespace StrmGuard.Proxy
             }
             catch (Exception ex)
             {
-                LogDebug("STRM Guard: 读取图片抓取器导出失败 - " + ex.Message);
+                LogDebug("STRM Guard: 读取图片元数据获取器导出失败 - " + ex.Message);
             }
 
             return count;
@@ -218,14 +310,11 @@ namespace StrmGuard.Proxy
             {
                 var type = manager.GetType();
 
-                var metadataField = type.GetField("_metadataProviders",
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                var metadataField = EmbyCompat.FindField(type, "_metadataProviders");
+                var imageProperty = EmbyCompat.FindProperty(type, "ImageProviders");
 
-                var imageProperty = type.GetProperty("ImageProviders",
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-
-                count += PatchCollection(metadataField == null ? null : metadataField.GetValue(manager), patched);
-                count += PatchCollection(imageProperty == null ? null : imageProperty.GetValue(manager), patched);
+                count += PatchCollection(EmbyCompat.ReadField(manager, metadataField), patched);
+                count += PatchCollection(EmbyCompat.ReadProperty(manager, imageProperty), patched);
             }
             catch (Exception ex)
             {
@@ -300,7 +389,7 @@ namespace StrmGuard.Proxy
             }
 
             field.SetValue(provider, new HttpClientProxy(current));
-            Originals[provider] = current;
+            SetOriginal(provider, current);
             lock (patched)
             {
                 patched.Add(provider);
@@ -310,6 +399,7 @@ namespace StrmGuard.Proxy
 
         private static void UnpatchLocked(string reason)
         {
+            PruneOriginals();
             if (Originals.Count == 0)
             {
                 _patched = 0;
@@ -321,10 +411,16 @@ namespace StrmGuard.Proxy
             {
                 try
                 {
-                    var field = FindHttpClientField(pair.Key.GetType());
+                    var provider = pair.Key.Target;
+                    if (provider == null)
+                    {
+                        continue;
+                    }
+
+                    var field = FindHttpClientField(provider.GetType());
                     if (field != null)
                     {
-                        field.SetValue(pair.Key, pair.Value);
+                        field.SetValue(provider, pair.Value);
                         restored++;
                     }
                 }
@@ -336,7 +432,7 @@ namespace StrmGuard.Proxy
             Originals.Clear();
             _patched = 0;
             _lastTicks = DateTime.UtcNow.Ticks;
-            _lastMessage = string.Format("已还原 {0} 个内置抓取器为直连（{1}）", restored, reason);
+            _lastMessage = string.Format("已还原 {0} 个内置元数据获取器为直连（{1}）", restored, reason);
             LogInfo("STRM Guard: " + _lastMessage);
         }
 
@@ -361,8 +457,7 @@ namespace StrmGuard.Proxy
         {
             for (var type = providerType; type != null && type != typeof(object); type = type.BaseType)
             {
-                var field = type.GetField("HttpClient",
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                var field = EmbyCompat.FindField(type, "HttpClient", true);
 
                 if (field != null && typeof(IHttpClient).IsAssignableFrom(field.FieldType))
                 {

@@ -8,7 +8,7 @@ using MediaBrowser.Model.Entities;
 namespace StrmGuard.Core
 {
     /// <summary>
-    /// strm 媒体信息旁车文件（对标 MediaInfoKeeper 的 -mediainfo.json 思路）。
+    /// strm 媒体信息旁车文件（把探测到的码流信息落盘成 -mediainfo.xml，重建库时零请求回填）。
     /// 用 XML 而不是 JSON，是为了不引入额外序列化依赖；文件格式与 Emby 内部结构一一对应，
     /// 恢复时可以直接喂给 IItemRepository.SaveMediaStreams，**零网络请求**。
     /// </summary>
@@ -85,7 +85,7 @@ namespace StrmGuard.Core
 
     public static class MediaInfoCache
     {
-        /// <summary>旁车文件名：Movie.strm -> Movie-mediainfo.xml（与 MediaInfoKeeper 的命名同位）。</summary>
+        /// <summary>旁车文件名：Movie.strm -> Movie-mediainfo.xml（放在 strm 同目录、同名不同后缀）。</summary>
         public static string SidecarPath(string strmPath)
         {
             if (string.IsNullOrEmpty(strmPath))

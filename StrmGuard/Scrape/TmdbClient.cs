@@ -138,7 +138,7 @@ namespace StrmGuard.Scrape
         }
 
         /// <summary>
-        /// 剧集（Series）详情。0.1.20 新增：Emby 自带的 TheMovieDb 抓取器在墙内直连不通，
+        /// 剧集（Series）详情。0.1.20 新增：Emby 自带的 TheMovieDb 元数据获取器在墙内直连不通，
         /// 剧集海报只能由插件自己取（走插件的出站代理 + TMDB Key）。
         /// </summary>
         public async Task<TmdbTv> GetTvAsync(int id, string language, CancellationToken cancellationToken)

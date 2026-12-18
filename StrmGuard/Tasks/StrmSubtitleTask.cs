@@ -62,7 +62,7 @@ namespace StrmGuard.Tasks
 
         public string Description
         {
-            get { return "为 STRM 条目从 OpenSubtitles 下载中文字幕，统一转 UTF-8 并写成外部字幕。"; }
+            get { return "按语言优先级从 OpenSubtitles 找外挂字幕，统一转 UTF-8 后写进媒体目录。"; }
         }
 
         public string Category
@@ -85,9 +85,11 @@ namespace StrmGuard.Tasks
 
         public async Task Execute(CancellationToken cancellationToken, IProgress<double> progress)
         {
+            progress = StrmGuard.Core.ProgressThrottle.Wrap(progress);
+
             var cfg = Plugin.Settings;
             var runtime = StrmGuardRuntime.Current;
-            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.PluginDataFolder);
 
             if (!cfg.EnableSubtitle)
             {

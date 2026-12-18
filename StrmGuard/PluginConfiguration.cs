@@ -22,7 +22,7 @@ namespace StrmGuard
         // ───────────── 总开关 ─────────────
         public bool EnableInventory { get; set; } = true;      // 增量入库 + 失效检测
         public bool EnableProbe { get; set; } = true;          // 媒体信息探测（时长/码流）
-        public bool EnableMediaInfoCache { get; set; } = true; // 媒体信息旁车（导出/恢复，零请求）
+        public bool EnableMediaInfoCache { get; set; } = false; // 媒体信息旁车（默认关：会额外写一批 xml，按需开）
         public bool EnableScrape { get; set; } = false;        // TMDB 中文刮削（写 NFO + 图片）
         public bool EnablePosterFill { get; set; } = false;    // 缺失海报补齐
         public bool EnableSubtitle { get; set; } = false;      // 自动下载中文字幕
@@ -39,12 +39,15 @@ namespace StrmGuard
     /// 是否覆盖已有 SortName。默认 false = 只补空的，避免盖掉你手工调过的排序。
     /// </summary>
     public bool PinyinSortOverwrite { get; set; } = false;
-        public bool EnableMaintenance { get; set; } = true;    // 每日体检 + 内存回收
+        public bool EnableMaintenance { get; set; } = false;   // 每日体检 + 内存回收（默认关，按需开）
+
+        /// <summary>每日维护的执行时间（0-23 点整），保存配置时会同步到 Emby 计划任务触发器。</summary>
+        public int MaintenanceHour { get; set; } = 4;
         public bool EnableSourceOverride { get; set; } = false;// 播放源接管（beta）
 
         // ───────────── 播放感知 ─────────────
         /// <summary>有人正在播放时，后台任务自动让路（不抢网盘带宽、不触发转码争抢）。</summary>
-        public bool PauseOnPlayback { get; set; } = true;
+        public bool PauseOnPlayback { get; set; } = false;      // 有人在看时不干活（默认关，按需开）
 
         // ───────────── 库路径 ─────────────
         /// <summary>STRM 根目录，多个用英文分号 ; 分隔。留空则只处理 Emby 库里已有的 strm 条目。</summary>
@@ -90,7 +93,7 @@ namespace StrmGuard
         /// <summary>探测失败后的退避小时数；期间不再重复请求同一个坏地址。</summary>
         public int ProbeRetryHours { get; set; } = 24;
 
-        // ───────────── 媒体信息旁车（对标 MediaInfoKeeper）─────────────
+        // ───────────── 媒体信息旁车（码流信息落盘，重建库不用重探）─────────────
         /// <summary>每轮最多处理多少个条目。</summary>
         public int MediaInfoCachePerRun { get; set; } = 300;
         /// <summary>条目没码流但旁边有 mediainfo 旁车时，直接从旁车恢复（零网络请求）。</summary>
@@ -162,7 +165,7 @@ namespace StrmGuard
         /// 剧集刮削范围（多选，逗号分隔）：只有命中所选特征的剧集才会被重新刮。
         /// 空 = 沿用旧行为（只刮没有主图 poster 的剧集）。
         /// 可选值：noImage（无海报）/ noThumb（无缩略图）/ noOverview（无简介）/
-        ///        noZhOverview（无中文简介）/ defaultEpisodeTitle（集标题还是默认的 S01E01 之类）。
+        ///        noZhOverview（无中文简介）/ noArt（无艺术图，即缺 fanart 背景图）/ defaultEpisodeTitle（集标题还是默认的 S01E01 之类）。
         /// </summary>
         public string ScrapeSeriesScopes { get; set; } = "noImage,noZhOverview";
 
@@ -275,13 +278,71 @@ namespace StrmGuard
         public bool ProxyUseRedirect { get; set; } = true;
 
         // ───────────── 字幕 ─────────────
+        /// <summary>OpenSubtitles 只支持 Api-Key（官方匿名限额即可用），不再提供账号密码登录。</summary>
         public string OpenSubtitlesApiKey { get; set; } = "";
-        public string OpenSubtitlesUsername { get; set; } = "";
-        public string OpenSubtitlesPassword { get; set; } = "";
         /// <summary>优先语言，逗号分隔，按顺序尝试。</summary>
         public string SubtitleLanguages { get; set; } = "zh-cn,zh-tw,en";
         public bool SubtitleSkipIfExists { get; set; } = true;
         public int SubtitlePerMinute { get; set; } = 10;
         public bool SubtitleConvertToUtf8 { get; set; } = true;    // GBK/GB18030 → UTF-8
+
+        /// <summary>
+        /// 落盘前统一夹一遍数值。页面输入框能填 0、负数、范围外的值，接口也能直接 POST 任意 JSON，
+        /// 坏值一旦流进调度层就会变成「并发 0 = 永不执行」「间隔 -1 = 死循环」。
+        /// 这里只做边界收敛，不改业务判定。
+        /// </summary>
+        public void Sanitize()
+        {
+            MaintenanceHour = Clamp(MaintenanceHour, 0, 23);
+            InventoryBatchSize = Clamp(InventoryBatchSize, 10, 5000);
+            InventoryBatchDelayMs = Clamp(InventoryBatchDelayMs, 0, 60000);
+            PerHostRequestsPerMinute = Clamp(PerHostRequestsPerMinute, 1, 600);
+            StrictHostRequestsPerMinute = Clamp(StrictHostRequestsPerMinute, 1, 120);
+            PerHostConcurrency = Clamp(PerHostConcurrency, 1, 8);
+            RequestTimeoutMs = Clamp(RequestTimeoutMs, 1000, 300000);
+            BreakerFailureThreshold = Clamp(BreakerFailureThreshold, 1, 100);
+            BreakerCooldownSeconds = Clamp(BreakerCooldownSeconds, 10, 86400);
+            QuietHoursStartHour = Clamp(QuietHoursStartHour, 0, 23);
+            QuietHoursEndHour = Clamp(QuietHoursEndHour, 0, 23);
+            ProbePerMinute = Clamp(ProbePerMinute, 1, 120);
+            ProbeMaxPerRun = Clamp(ProbeMaxPerRun, 1, 20000);
+            ProbeTimeoutSeconds = Clamp(ProbeTimeoutSeconds, 5, 600);
+            ProbeRetryHours = Clamp(ProbeRetryHours, 0, 720);
+            MediaInfoCachePerRun = Clamp(MediaInfoCachePerRun, 1, 20000);
+            PosterFillPerRun = Clamp(PosterFillPerRun, 1, 20000);
+            ScrapePerMinute = Clamp(ScrapePerMinute, 1, 600);
+            ScrapeConcurrency = Clamp(ScrapeConcurrency, 1, 8);
+            ScrapeMaxPerRun = Clamp(ScrapeMaxPerRun, 1, 20000);
+            ScrapeSeriesPerRun = Clamp(ScrapeSeriesPerRun, 0, 5000);
+            ScrapeSeriesRetryHours = Clamp(ScrapeSeriesRetryHours, 0, 720);
+            DoubanPerMinute = Clamp(DoubanPerMinute, 1, 120);
+            ProxyLinkTtlMinutes = Clamp(ProxyLinkTtlMinutes, 1, 1440);
+            SubtitlePerMinute = Clamp(SubtitlePerMinute, 1, 120);
+
+            if (string.IsNullOrWhiteSpace(ScrapeLanguages))
+            {
+                ScrapeLanguages = "zh-CN,zh-TW,en-US";
+            }
+
+            if (string.IsNullOrWhiteSpace(SubtitleLanguages))
+            {
+                SubtitleLanguages = "zh-cn,zh-tw,en";
+            }
+
+            if (string.IsNullOrWhiteSpace(TmdbLanguage))
+            {
+                TmdbLanguage = "zh-CN";
+            }
+
+            if (ConfigVersion < 1)
+            {
+                ConfigVersion = 1;
+            }
+        }
+
+        private static int Clamp(int value, int min, int max)
+        {
+            return value < min ? min : (value > max ? max : value);
+        }
     }
 }

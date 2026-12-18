@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -12,7 +12,8 @@ using MediaBrowser.Common.Net;
 namespace StrmGuard.Proxy
 {
     /// <summary>
-    /// 出站代理：**只给插件自己去访问外网时用**（刮削 / 字幕 / 补图 / 探测），
+    /// 出站代理：给插件自己访问外网用（刮削 / 字幕 / 补图 / 探测），
+    /// 被 ProviderProxy 接管的 Emby 内置元数据获取器也复用这里的客户端池。
     /// 绝不参与播放链路 —— 播放地址始终是 strm 里那条原始直链，插件不再改写它。
     ///
     /// 为什么要有它：TMDB、OpenSubtitles、OMDb、Fanart、豆瓣 这些站点在没有出网能力的机器上
@@ -20,7 +21,9 @@ namespace StrmGuard.Proxy
     /// 而网盘直链、Emby 自己的接口都在内网，走代理反而绕远甚至不通，所以按域名分流。
     ///
     /// 实现要点：
-    ///   - 只在 CloudDriveGovernor 这一个出口上分流，风控限速 / 熔断逻辑对两条路径完全一致；
+    ///   - 插件自己的请求都经 CloudDriveGovernor 这一个出口，所以域名限速 / 熔断对它生效；
+    ///   - Emby 内置元数据获取器的请求由 ProviderProxy 直接调本类，只接管代理、不计入域名限速，
+    ///     避免把原生刮削一起拖慢；
     ///   - 内网与环回地址永远直连（`192.168.*`、`10.*`、`127.*`、`localhost`、无点主机名）；
     ///   - 代理客户端按代理地址缓存，改配置后自动重建；
     ///   - 只支持 HTTP 代理（CONNECT 也能走 https）。clash/v2ray 的 mixed 端口用 `http://` 前缀即可。
@@ -30,6 +33,19 @@ namespace StrmGuard.Proxy
         private static readonly object Sync = new object();
         private static readonly Dictionary<string, HttpClient> Clients =
             new Dictionary<string, HttpClient>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>每个池化客户端的最后使用时间，用来淘汰最久没用的那个。</summary>
+        private static readonly Dictionary<string, long> ClientUsed =
+            new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// 同时保留的客户端上限。以前只加不减：每换一次代理地址就多一个 HttpClient，
+        /// 旧连接池既不回收也不 Dispose，改几次配置就攒一堆。
+        /// </summary>
+        private const int MaxClients = 4;
+
+        /// <summary>单个响应体上限：超过就中止，避免被异常大的响应把内存吃满。</summary>
+        private const long MaxResponseBytes = 32L * 1024 * 1024;
 
         private static PluginConfiguration Cfg
         {
@@ -137,7 +153,13 @@ namespace StrmGuard.Proxy
                 HttpClient client;
                 if (Clients.TryGetValue(key, out client))
                 {
+                    ClientUsed[key] = DateTime.UtcNow.Ticks;
                     return client;
+                }
+
+                if (Clients.Count >= MaxClients)
+                {
+                    EvictLeastUsed();
                 }
 
                 var handler = new HttpClientHandler
@@ -165,8 +187,45 @@ namespace StrmGuard.Proxy
 
                 client.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Encoding", "gzip, deflate");
                 Clients[key] = client;
+                ClientUsed[key] = DateTime.UtcNow.Ticks;
                 return client;
             }
+        }
+
+        /// <summary>淘汰最久未使用的客户端（调用方已持有 Sync 锁）。</summary>
+        private static void EvictLeastUsed()
+        {
+            string oldestKey = null;
+            long oldest = long.MaxValue;
+            foreach (var pair in ClientUsed)
+            {
+                if (pair.Value < oldest)
+                {
+                    oldest = pair.Value;
+                    oldestKey = pair.Key;
+                }
+            }
+
+            if (oldestKey == null)
+            {
+                return;
+            }
+
+            HttpClient stale;
+            if (Clients.TryGetValue(oldestKey, out stale))
+            {
+                try
+                {
+                    stale.Dispose();
+                }
+                catch (Exception)
+                {
+                    // 已经 Dispose 过或连接已断，忽略
+                }
+            }
+
+            Clients.Remove(oldestKey);
+            ClientUsed.Remove(oldestKey);
         }
 
         /// <summary>
@@ -242,7 +301,27 @@ namespace StrmGuard.Proxy
                         var buffer = new MemoryStream();
                         using (var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
                         {
-                            await stream.CopyToAsync(buffer, 81920, linked.Token).ConfigureAwait(false);
+                            // 边读边计数：正常刮削响应几十 KB、图片几百 KB，
+                            // 一旦对方返回超大内容（错误页、被劫持的响应）就立刻中止，不再无上限往内存里灌。
+                            var chunk = new byte[81920];
+                            long total = 0;
+                            while (true)
+                            {
+                                var read = await stream.ReadAsync(chunk, 0, chunk.Length, linked.Token).ConfigureAwait(false);
+                                if (read <= 0)
+                                {
+                                    break;
+                                }
+
+                                total += read;
+                                if (total > MaxResponseBytes)
+                                {
+                                    throw new InvalidOperationException(
+                                        string.Format("响应体超过 {0} MB 上限，已中止（{1}）", MaxResponseBytes / 1024 / 1024, options.Url));
+                                }
+
+                                buffer.Write(chunk, 0, read);
+                            }
                         }
 
                         buffer.Position = 0;

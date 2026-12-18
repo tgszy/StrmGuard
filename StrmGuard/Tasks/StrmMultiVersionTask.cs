@@ -49,7 +49,7 @@ namespace StrmGuard.Tasks
 
         public string Description
         {
-            get { return "按 Emby 多版本规则（文件夹名 + \" - \" + 版本描述）整理同一部片的多份 strm，默认只出报告。"; }
+            get { return "按配置模式整理同一部片的多份 strm：只出报告 / 打开库级按元数据合并 / 按规则改名，默认只出报告、不动文件。"; }
         }
 
         public string Category
@@ -72,9 +72,11 @@ namespace StrmGuard.Tasks
 
         public async Task Execute(CancellationToken cancellationToken, IProgress<double> progress)
         {
+            progress = StrmGuard.Core.ProgressThrottle.Wrap(progress);
+
             var cfg = Plugin.Settings;
             var runtime = StrmGuardRuntime.Current;
-            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.PluginDataFolder);
 
             if (!cfg.EnableMultiVersion)
             {

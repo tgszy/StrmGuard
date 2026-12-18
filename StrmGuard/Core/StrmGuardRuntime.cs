@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Text;
 using MediaBrowser.Controller.Session;
@@ -19,6 +19,8 @@ namespace StrmGuard.Core
         private StrmStateStore _state;
         private string _dataFolder;
 
+        private ILogger _logger = new SilentLogger();
+
         public static StrmGuardRuntime Current
         {
             get { return Instance; }
@@ -29,7 +31,7 @@ namespace StrmGuard.Core
             _governor = new CloudDriveGovernor(new SilentLogger());
             var fallback = Path.Combine(Path.GetTempPath(), "StrmGuard");
             _dataFolder = fallback;
-            _state = new StrmStateStore(Path.Combine(fallback, "state.xml"));
+            _state = new StrmStateStore(Path.Combine(fallback, "state.xml"), _logger);
         }
 
         public CloudDriveGovernor Governor
@@ -78,8 +80,10 @@ namespace StrmGuard.Core
                 }
 
                 _dataFolder = normalized;
-                _governor = new CloudDriveGovernor(logger ?? new SilentLogger());
-                _state = new StrmStateStore(Path.Combine(normalized, "state.xml"));
+                _logger = logger ?? new SilentLogger();
+                GuardRules.AttachLogger(_logger);
+                _governor = new CloudDriveGovernor(_logger);
+                _state = new StrmStateStore(Path.Combine(normalized, "state.xml"), _logger);
             }
         }
 
@@ -146,6 +150,17 @@ namespace StrmGuard.Core
     /// <summary>跨任务共用的规则判断。</summary>
     public static class GuardRules
     {
+        /// <summary>连续读不到播放会话的次数（用于熔断，避免任务永久停摆）。</summary>
+        private static int _playbackFailures;
+
+        private static ILogger _logger;
+
+        /// <summary>由 StrmGuardRuntime.Attach 注入，拿不到就用空实现（不影响判定）。</summary>
+        internal static void AttachLogger(ILogger logger)
+        {
+            _logger = logger;
+        }
+
         /// <summary>静默时段内定时任务直接跳过；手动通过 API 触发时同样生效（force 除外）。</summary>
         public static bool InQuietHours(PluginConfiguration cfg, DateTime localNow)
         {
@@ -219,8 +234,21 @@ namespace StrmGuard.Core
             return false;
         }
 
-        /// <summary>当前是否有活跃播放会话。</summary>
-        public static bool HasActivePlayback(ISessionManager sessionManager)
+        /// <summary>
+        /// 当前是否有活跃播放会话。
+        /// 0.1.31：读取失败不再静默放行 —— 前 3 次按「有人在看」处理（宁可少跑一轮，
+        /// 也不在有人看片时去打网盘），连续失败超过 3 次才放行并写日志，
+        /// 避免 ISessionManager 长期异常导致后台任务永久停摆。
+        /// </summary>
+        private static void LogWarn(string message, params object[] args)
+        {
+            if (_logger != null)
+            {
+                _logger.Warn(message, args);
+            }
+        }
+
+        private static bool HasActivePlayback(ISessionManager sessionManager)
         {
             if (sessionManager == null)
             {
@@ -239,12 +267,25 @@ namespace StrmGuard.Core
                 {
                     if (session != null && session.NowPlayingItem != null)
                     {
+                        _playbackFailures = 0;
                         return true;
                     }
                 }
+
+                _playbackFailures = 0;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                _playbackFailures++;
+                if (_playbackFailures <= 3)
+                {
+                    LogWarn("STRM Guard: 读取播放会话失败（第 {0} 次），本轮按「有人在看」处理，任务让路：{1}",
+                        _playbackFailures, ex.Message);
+                    return true;
+                }
+
+                LogWarn("STRM Guard: 连续 {0} 次读不到播放会话，放宽为放行以免任务永久停摆：{1}",
+                    _playbackFailures, ex.Message);
                 return false;
             }
 

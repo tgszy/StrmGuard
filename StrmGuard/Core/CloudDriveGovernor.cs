@@ -15,6 +15,11 @@ namespace StrmGuard.Core
     ///   1) 单域名最小请求间隔（不打突发，避免触发"短时间高频"规则）；
     ///   2) 单域名并发上限（避免同 IP 多线程并发被抓）；
     ///   3) 熔断器（连续 403/429/5xx 直接停止访问该域名一段时间）。
+    ///
+    /// 0.1.31 修复三处：
+    ///   - 并发额度泄漏：以前 WaitAsync 成功后若等间隔阶段被取消，额度永远不归还（PerHostConcurrency=1 时该域名直接卡死）；
+    ///   - 限速热生效：以前 LimitPerMinute / 并发上限只在第一次见到该域名时读，页面上改了参数不生效；
+    ///   - 间隔竞争：并发请求会同时读到同一个"上次请求时间"一起发出，最小间隔形同虚设。改为按槽位预留。
     /// </summary>
     public sealed class CloudDriveGovernor
     {
@@ -24,7 +29,9 @@ namespace StrmGuard.Core
             public SemaphoreSlim Concurrency;
             public int ConcurrencyCapacity;
             public int LimitPerMinute;
-            public long LastRequestTicks;
+
+            /// <summary>下一个可以发出的时间点（不是"上次发出的时间"）——并发请求靠它排队。</summary>
+            public long NextSlotTicks;
             public int ConsecutiveFailures;
             public long CooldownUntilTicks;
             public long TotalRequests;
@@ -96,36 +103,61 @@ namespace StrmGuard.Core
             return false;
         }
 
+        private int ResolveLimit(string host)
+        {
+            var cfg = Cfg;
+            var limit = IsStrictHost(host) ? cfg.StrictHostRequestsPerMinute : cfg.PerHostRequestsPerMinute;
+            return limit < 1 ? 1 : limit;
+        }
+
+        private int ResolveConcurrency()
+        {
+            var concurrency = Cfg.PerHostConcurrency;
+            return concurrency < 1 ? 1 : concurrency;
+        }
+
         private HostState GetState(string host)
         {
+            var limit = ResolveLimit(host);
+            var concurrency = ResolveConcurrency();
+
             lock (_hosts)
             {
                 HostState state;
-                if (_hosts.TryGetValue(host, out state))
+                if (!_hosts.TryGetValue(host, out state))
                 {
+                    state = new HostState
+                    {
+                        LimitPerMinute = limit,
+                        ConcurrencyCapacity = concurrency,
+                        Concurrency = new SemaphoreSlim(concurrency, concurrency)
+                    };
+
+                    _hosts[host] = state;
                     return state;
                 }
 
-                var limit = IsStrictHost(host) ? Cfg.StrictHostRequestsPerMinute : Cfg.PerHostRequestsPerMinute;
-                if (limit < 1)
+                // 0.1.31：每次取状态时对齐当前配置，页面上改完参数立刻生效，不用重启 Emby
+                if (state.LimitPerMinute != limit)
                 {
-                    limit = 1;
+                    lock (state.Sync)
+                    {
+                        state.LimitPerMinute = limit;
+                    }
                 }
 
-                var concurrency = Cfg.PerHostConcurrency;
-                if (concurrency < 1)
+                if (state.ConcurrencyCapacity != concurrency)
                 {
-                    concurrency = 1;
+                    lock (state.Sync)
+                    {
+                        state.ConcurrencyCapacity = concurrency;
+                        // SemaphoreSlim 的容量不可变，只能换实例；旧实例由正在持有它的请求在 finally 里归还，不会串账
+                        state.Concurrency = new SemaphoreSlim(concurrency, concurrency);
+                    }
+
+                    _logger.Info("STRM Guard: 域名 {0} 并发上限已更新为 {1}（配置热生效）", host, concurrency);
                 }
 
-                state = new HostState
-                {
-                    LimitPerMinute = limit,
-                    ConcurrencyCapacity = concurrency,
-                    Concurrency = new SemaphoreSlim(concurrency, concurrency)
-                };
-
-                _hosts[host] = state;
                 return state;
             }
         }
@@ -153,7 +185,9 @@ namespace StrmGuard.Core
             var state = GetState(host);
             var proxied = OutboundProxy.ShouldProxy(options.Url);
 
-            await AcquireAsync(host, state, cancellationToken).ConfigureAwait(false);
+            // 返回的是本次真正占用的信号量实例：配置热更新后 state.Concurrency 会换成新实例，
+            // 用返回值去 Release 才不会把旧实例的额度记到新实例头上。
+            var lease = await AcquireAsync(host, state, cancellationToken).ConfigureAwait(false);
 
             try
             {
@@ -167,11 +201,6 @@ namespace StrmGuard.Core
                 if (proxied)
                 {
                     Interlocked.Increment(ref state.TotalProxied);
-                }
-
-                lock (state.Sync)
-                {
-                    state.LastRequestTicks = DateTime.UtcNow.Ticks;
                 }
 
                 // 出站代理只在这里分流：限速、熔断、失败计数对两条路径完全一致
@@ -192,11 +221,11 @@ namespace StrmGuard.Core
             }
             finally
             {
-                state.Concurrency.Release();
+                lease.Release();
             }
         }
 
-        private async Task AcquireAsync(string host, HostState state, CancellationToken cancellationToken)
+        private async Task<SemaphoreSlim> AcquireAsync(string host, HostState state, CancellationToken cancellationToken)
         {
             // 熔断期内直接拒绝，让调用方跳过这个条目，而不是把请求打进去把账号打死
             var cooldownUntil = Interlocked.Read(ref state.CooldownUntilTicks);
@@ -207,26 +236,38 @@ namespace StrmGuard.Core
                     "域名 {0} 处于熔断冷静期，剩余 {1:F0} 秒", host, left.TotalSeconds));
             }
 
-            await state.Concurrency.WaitAsync(cancellationToken).ConfigureAwait(false);
+            var lease = state.Concurrency;
+            await lease.WaitAsync(cancellationToken).ConfigureAwait(false);
 
-            // 单域名最小请求间隔
-            var limit = state.LimitPerMinute < 1 ? 1 : state.LimitPerMinute;
-            var minIntervalMs = (int)Math.Ceiling(60000.0 / limit);
-
-            long lastTicks;
-            lock (state.Sync)
+            try
             {
-                lastTicks = state.LastRequestTicks;
-            }
+                int limit;
+                long slot;
+                lock (state.Sync)
+                {
+                    limit = state.LimitPerMinute < 1 ? 1 : state.LimitPerMinute;
 
-            if (lastTicks > 0)
-            {
-                var elapsedMs = (DateTime.UtcNow.Ticks - lastTicks) / TimeSpan.TicksPerMillisecond;
-                var waitMs = minIntervalMs - elapsedMs;
+                    // 按槽位预留：谁先拿到锁谁先占时间点，并发请求自然排成一条线
+                    var minIntervalTicks = (long)Math.Ceiling(60000.0 / limit) * TimeSpan.TicksPerMillisecond;
+                    var now = DateTime.UtcNow.Ticks;
+                    var next = state.NextSlotTicks + minIntervalTicks;
+                    slot = next > now ? next : now;
+                    state.NextSlotTicks = slot;
+                }
+
+                var waitMs = (slot - DateTime.UtcNow.Ticks) / TimeSpan.TicksPerMillisecond;
                 if (waitMs > 0)
                 {
                     await Task.Delay((int)waitMs, cancellationToken).ConfigureAwait(false);
                 }
+
+                return lease;
+            }
+            catch
+            {
+                // 0.1.31：等间隔期间被取消（关服务、任务停止）必须归还额度，否则该域名永久卡住
+                lease.Release();
+                throw;
             }
         }
 
@@ -308,29 +349,33 @@ namespace StrmGuard.Core
 
         public List<HostStatInfo> Snapshot()
         {
-            var list = new List<HostStatInfo>();
+            // 锁内只做拷贝，排序放到锁外（域名多时别把请求线程堵在 LINQ 上）
+            List<KeyValuePair<string, HostState>> pairs;
             lock (_hosts)
             {
-                foreach (var pair in _hosts.OrderByDescending(p => p.Value.TotalRequests))
-                {
-                    var state = pair.Value;
-                    var cooldownUntil = Interlocked.Read(ref state.CooldownUntilTicks);
-                    var remaining = cooldownUntil > DateTime.UtcNow.Ticks
-                        ? (long)(TimeSpan.FromTicks(cooldownUntil - DateTime.UtcNow.Ticks).TotalSeconds)
-                        : 0;
+                pairs = _hosts.ToList();
+            }
 
-                    list.Add(new HostStatInfo
-                    {
-                        Host = pair.Key,
-                        LimitPerMinute = state.LimitPerMinute,
-                        Requests = Interlocked.Read(ref state.TotalRequests),
-                        Proxied = Interlocked.Read(ref state.TotalProxied),
-                        Failures = Interlocked.Read(ref state.TotalFailures),
-                        BreakerTrips = Interlocked.Read(ref state.TotalTrips),
-                        CooldownRemainingSeconds = remaining,
-                        LastError = state.LastError
-                    });
-                }
+            var list = new List<HostStatInfo>();
+            foreach (var pair in pairs.OrderByDescending(p => Interlocked.Read(ref p.Value.TotalRequests)))
+            {
+                var state = pair.Value;
+                var cooldownUntil = Interlocked.Read(ref state.CooldownUntilTicks);
+                var remaining = cooldownUntil > DateTime.UtcNow.Ticks
+                    ? (long)(TimeSpan.FromTicks(cooldownUntil - DateTime.UtcNow.Ticks).TotalSeconds)
+                    : 0;
+
+                list.Add(new HostStatInfo
+                {
+                    Host = pair.Key,
+                    LimitPerMinute = state.LimitPerMinute,
+                    Requests = Interlocked.Read(ref state.TotalRequests),
+                    Proxied = Interlocked.Read(ref state.TotalProxied),
+                    Failures = Interlocked.Read(ref state.TotalFailures),
+                    BreakerTrips = Interlocked.Read(ref state.TotalTrips),
+                    CooldownRemainingSeconds = remaining,
+                    LastError = state.LastError
+                });
             }
 
             return list;

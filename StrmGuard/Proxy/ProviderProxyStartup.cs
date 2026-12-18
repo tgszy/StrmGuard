@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Threading;
 using System.Threading.Tasks;
 using MediaBrowser.Common;
@@ -9,13 +9,13 @@ using MediaBrowser.Model.Logging;
 namespace StrmGuard.Proxy
 {
     /// <summary>
-    /// 启动期把代理作用范围铺到内置抓取器（神医助手同口径）。
+    /// 启动期把代理作用范围铺到内置元数据获取器。
     ///
     /// 为什么需要「启动时 + 稍后各来一次」：
-    ///   Emby 启动过程中 ProviderManager 的抓取器数组可能是先空、后填充的；
+    ///   Emby 启动过程中 ProviderManager 的元数据获取器数组可能是先空、后填充的；
     ///   插件被加载时立刻补丁有可能落到一批随后被替换掉的瞬时实例上。
     ///   所以启动时补一次，30 秒、2 分钟各再补一次（幂等，重复调用不会套第二层），
-    ///   之后每次刮削任务开始、每次保存配置、每次点「应用到内置抓取器」都会再补一次。
+    ///   之后每次刮削任务开始、每次保存配置、每次点「应用到内置元数据获取器」都会再补一次。
     /// </summary>
     public class ProviderProxyStartup : IServerEntryPoint
     {
@@ -66,7 +66,7 @@ namespace StrmGuard.Proxy
             }
             catch (Exception ex)
             {
-                _logger?.Debug("STRM Guard: 内置抓取器代理补丁排程失败 - " + ex.Message);
+                _logger?.Debug("STRM Guard: 内置元数据获取器代理补丁排程失败 - " + ex.Message);
             }
         }
 

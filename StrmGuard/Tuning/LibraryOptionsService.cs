@@ -255,7 +255,7 @@ namespace StrmGuard.Tuning
                     }
                     else
                     {
-                        errors.Add(label + "：TypeOptions 读不到或不可写，TMDb 抓取器未改");
+                        errors.Add(label + "：TypeOptions 读不到或不可写，TMDb 元数据获取器未改");
                     }
                 }
 
@@ -285,7 +285,7 @@ namespace StrmGuard.Tuning
             return changes;
         }
 
-        // ────────────────────────── 抓取器排序 ──────────────────────────
+        // ────────────────────────── 元数据获取器排序 ──────────────────────────
 
         /// <summary>把 collectionType（movies/tvshows）换算成 Emby 的 TypeOptions.Type（Movie/Series）。</summary>
         public static string EmbyTypeOf(string collectionType)
@@ -297,7 +297,7 @@ namespace StrmGuard.Tuning
         }
 
         /// <summary>
-        /// 枚举这台 Emby 上「所有」可用的元数据/图片抓取器名字（含还没启用的）。
+        /// 枚举这台 Emby 上「所有」可用的元数据/图片元数据获取器名字（含还没启用的）。
         ///
         /// 之前的坑：列表只从库选项 MetadataFetchers 里读「已启用」的名字，
         /// 所以新装完豆瓣插件点「重新获取」永远看不到 Douban —— 它当然不在已启用列表里。
@@ -308,7 +308,7 @@ namespace StrmGuard.Tuning
             return ProviderNames<IMetadataProvider>(host);
         }
 
-        /// <summary>图片类抓取器（ImageFetchers 用），与元数据抓取器分开，避免互相写脏。</summary>
+        /// <summary>图片类元数据获取器（ImageFetchers 用），与元数据元数据获取器分开，避免互相写脏。</summary>
         public static List<string> AllImageFetcherNames(IApplicationHost host)
         {
             return ProviderNames<IImageProvider>(host);
@@ -355,8 +355,8 @@ namespace StrmGuard.Tuning
         }
 
         /// <summary>
-        /// 读某一类（Movie / Series）的抓取器顺序。取范围内第一个配了抓取器的库做样本——
-        /// 抓取器顺序是「库级」设置，同一台机器的同类库通常一致。
+        /// 读某一类（Movie / Series）的元数据获取器顺序。取范围内第一个配了元数据获取器的库做样本——
+        /// 元数据获取器顺序是「库级」设置，同一台机器的同类库通常一致。
         /// </summary>
         public static string[] ReadFetchers(ILibraryManager libraryManager, string embyType, out string sampleLibrary)
         {
@@ -383,11 +383,11 @@ namespace StrmGuard.Tuning
         }
 
         /// <summary>
-        /// 把抓取器顺序写到范围内所有同类库。列在 order 里但该库没有的抓取器忽略；
+        /// 把元数据获取器顺序写到范围内所有同类库。列在 order 里但该库没有的元数据获取器忽略；
         /// 该库有、order 里没列到的追加在末尾（不丢配置）。
         /// </summary>
         public static List<string> ApplyFetcherOrder(ILibraryManager libraryManager, IEnumerable<string> ids,
-            string embyType, string[] order, List<string> known, List<string> errors)
+            string embyType, string[] order, List<string> known, List<string> errors, IList<string> imageNames = null)
         {
             var changes = new List<string>();
             if (libraryManager == null || order == null || order.Length == 0)
@@ -416,14 +416,25 @@ namespace StrmGuard.Tuning
 
                 if (collection == null || options == null)
                 {
-                    errors.Add(label + "：读不到库条目或 LibraryOptions，抓取器顺序未改");
+                    errors.Add(label + "：读不到库条目或 LibraryOptions，元数据获取器顺序未改");
                     continue;
                 }
 
                 var entry = FindTypeEntry(options, embyType);
+                var synthesized = false;
+
                 if (entry == null)
                 {
-                    errors.Add(label + "：该库没有 " + embyType + " 的 TypeOptions，跳过");
+                    // 0.1.31：4.9 上用 API 新建的库 LibraryOptions.TypeOptions 是空数组，
+                    // 以前这里直接跳过，用户点完保存什么也没发生（日志只有「该库没有 TypeOptions」）。
+                    // 现在按勾选顺序合成一条再挂回去，后面的统一写回逻辑照常走。
+                    entry = EnsureTypeEntry(options, embyType, order, imageNames);
+                    synthesized = entry != null;
+                }
+
+                if (entry == null)
+                {
+                    errors.Add(label + "：该库没有 " + embyType + " 的 TypeOptions，且当前 Emby 不允许新建这项配置；请先到 Emby 库设置里保存一次，再回来重试");
                     continue;
                 }
 
@@ -439,12 +450,12 @@ namespace StrmGuard.Tuning
                     }
 
                     // 0.1.29：order 现在是「用户勾选的完整列表」，不再只认库里已有的名字，
-                    // 否则新装的抓取器（比如豆瓣 Douban）永远进不来。
-                    // 为了不误删枚举不到的抓取器：
+                    // 否则新装的元数据获取器（比如豆瓣 Douban）永远进不来。
+                    // 为了不误删枚举不到的元数据获取器：
                     //   known 里有、order 里没有 = 用户主动取消勾选 → 删掉；
                     //   known 里没有（枚举不到，可能是别的插件私有注册）= 保守保留，追加到末尾。
                     // 注意：只有 MetadataFetchers 走这套；ImageFetchers 仍然只重排已有项，
-                    // 否则把「豆瓣 / OMDb」这类元数据 provider 名字塞进图片抓取器会写脏库配置。
+                    // 否则把「豆瓣 / OMDb」这类元数据 provider 名字塞进图片元数据获取器会写脏库配置。
                     var isMetadata = string.Equals(pair[0], "MetadataFetchers", StringComparison.OrdinalIgnoreCase);
                     var reordered = isMetadata
                         ? new List<string>(order)
@@ -469,7 +480,7 @@ namespace StrmGuard.Tuning
                     if (SetStrings(entry, pair[0], reordered.ToArray()))
                     {
                         SetStrings(entry, pair[1], reordered.ToArray());
-                        touched.Add(pair[0] == "MetadataFetchers" ? "元数据抓取器" : "图片抓取器");
+                        touched.Add(pair[0] == "MetadataFetchers" ? "元数据获取器" : "图片获取器");
                     }
                 }
 
@@ -488,7 +499,9 @@ namespace StrmGuard.Tuning
                     }
 
                     method.Invoke(collection, new[] { options });
-                    changes.Add(label + "：已重排 " + string.Join(" / ", touched));
+                    changes.Add(label + (synthesized
+                        ? "：原来没有元数据获取器配置，已按勾选新建并写入 "
+                        : "：已重排 ") + string.Join(" / ", touched));
                 }
                 catch (Exception ex)
                 {
@@ -520,6 +533,95 @@ namespace StrmGuard.Tuning
             return null;
         }
 
+        /// <summary>
+        /// 库没有该类型的 TypeOptions 时，按本次勾选顺序合成一条并挂回 LibraryOptions。
+        /// 只补缺的类型：已有 Movie 条目、缺 Series 时只追加 Series，不动原有条目。
+        /// 返回 null 表示这台 Emby 的 LibraryOptions 结构不允许新建（TypeOptions 只读或不是对象数组）。
+        /// </summary>
+        private static object EnsureTypeEntry(object options, string embyType, string[] metadataOrder, IList<string> imageNames)
+        {
+            var prop = options == null ? null : options.GetType().GetProperty("TypeOptions");
+            if (prop == null || !prop.CanRead || !prop.CanWrite)
+            {
+                return null;
+            }
+
+            var elementType = prop.PropertyType.IsArray ? prop.PropertyType.GetElementType() : null;
+            if (elementType == null || elementType == typeof(string))
+            {
+                return null;
+            }
+
+            object entry;
+            try
+            {
+                entry = Activator.CreateInstance(elementType);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+
+            if (entry == null || !SetString(entry, "Type", embyType))
+            {
+                return null;
+            }
+
+            var usable = (metadataOrder ?? new string[0])
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .Select(n => n.Trim())
+                .ToArray();
+
+            if (usable.Length > 0)
+            {
+                SetStrings(entry, "MetadataFetchers", usable);
+                SetStrings(entry, "MetadataFetcherOrder", usable);
+
+                // 图片获取器只放「这台机器上确实实现 IImageProvider」的那几个：
+                // 把豆瓣 / OMDb 这类纯元数据 provider 写进 ImageFetchers，Emby 拉图时会找不到实现。
+                if (imageNames != null && imageNames.Count > 0)
+                {
+                    var images = usable.Where(n => imageNames.Contains(n, StringComparer.OrdinalIgnoreCase)).ToArray();
+                    if (images.Length > 0)
+                    {
+                        SetStrings(entry, "ImageFetchers", images);
+                        SetStrings(entry, "ImageFetcherOrder", images);
+                    }
+                }
+            }
+
+            var list = new List<object>();
+            var current = prop.GetValue(options, null) as IEnumerable;
+            if (current != null)
+            {
+                foreach (var item in current)
+                {
+                    if (item != null)
+                    {
+                        list.Add(item);
+                    }
+                }
+            }
+
+            list.Add(entry);
+
+            var result = Array.CreateInstance(elementType, list.Count);
+            for (var i = 0; i < list.Count; i++)
+            {
+                result.SetValue(list[i], i);
+            }
+
+            try
+            {
+                prop.SetValue(options, result, null);
+                return entry;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
         public static string[] NormalizeLanguages(string raw)
         {
             if (string.IsNullOrWhiteSpace(raw))
@@ -548,7 +650,7 @@ namespace StrmGuard.Tuning
             return result.ToArray();
         }
 
-        /// <summary>把某个抓取器放到 TypeOptions[].MetadataFetchers / ImageFetchers 的首位或移除。</summary>
+        /// <summary>把某个元数据获取器放到 TypeOptions[].MetadataFetchers / ImageFetchers 的首位或移除。</summary>
         private static bool SetFetchers(object options, string fetcher, bool enable)
         {
             var prop = options.GetType().GetProperty("TypeOptions");

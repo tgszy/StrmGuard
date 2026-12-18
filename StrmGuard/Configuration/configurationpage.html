@@ -1,121 +1,150 @@
 <!-- Emby 4.9 / 4.10 插件配置页（页面片段，不能带 <!DOCTYPE>/<html>/<head>/<body> 外壳）
      前端流程：approuter 原样注入 → viewmanager.normalizeNewView 取 [data-role=page] →
      读 data-require / data-controller → require("__plugin/strmguardpagejs2")。
-     6 个页签：StrmGuard / 媒体信息探测 / 刮削源管理 / 媒体库设置 / 服务端体检 / 实验性功能。
+     6 个页签：StrmGuard / 媒体信息探测 / 刮削源管理 / 媒体库设置 / 服务端优化 / 实验性功能。
      颜色尽量用 inherit 与半透明边框，深色/浅色主题都不走样。 -->
 <div id="StrmGuardPage" data-role="page" class="page type-interior pluginConfigurationPage"
      data-title="STRM Guard"
      data-controller="__plugin/strmguardpagejs2"
      data-require="emby-input,emby-button,emby-checkbox,emby-select">
 <div data-role="content">
-<style>
-    #StrmGuardPage .sg-wrap { max-width: 1060px; padding: 0 6px 40px 6px; }
+<style>    /*
+     * STRM Guard 配置页样式（0.1.31 整理）
+     * 规则顺序沿用历史层叠顺序，未做重排；同一选择器只保留一处声明（位置取它最后一次出现的地方）。
+     * 想调整顺序前请先确认没有依赖旧层叠；响应式 @media 一律排在对应规则之后。
+     */
 
-    /* ── 横向功能分区：一排页签，选中态用圆角底色 + 底部绿线 ── */
+
+    /* 响应式：(max-width: 620px) */
+    @media (max-width: 620px) {
+        #StrmGuardPage #sgStatus { flex: 1 1 100% !important; text-align: left !important; margin-top: 6px !important; }
+    }
+
+
+
+    /* ── 横向页签：一排 6 个分区，选中态圆角底 + 底部绿线。位置用 static，
+       跟着页面一起滚，不做吸顶（吸顶在 Emby 的滚动容器里会卡住不动）。── */
     #StrmGuardPage .sg-tabbar {
-        position: sticky; top: 0; z-index: 5;
-        display: flex; gap: 4px; padding: 5px; margin: 0 0 10px 0;
+        position: static;
+        display: flex; gap: 4px; padding: 5px; margin: 0 0 12px 0;
         border-radius: 10px; background: rgba(128,128,128,.13);
         overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none;
     }
-    #StrmGuardPage .sg-tabbar::-webkit-scrollbar { display: none; }
+    #StrmGuardPage .sg-tabbar::-webkit-scrollbar { display: none }
     #StrmGuardPage .sg-tab {
         flex: 0 0 auto; background: transparent; border: 0; border-radius: 7px;
         color: inherit; opacity: .7; padding: 9px 16px; font-size: .92em; cursor: pointer;
         white-space: nowrap; font-family: inherit; text-align: center; line-height: 1.2;
         -webkit-tap-highlight-color: transparent;
     }
-    /* 窄屏：6 个页签等分一条，不折行也不被截断 */
     @media (max-width: 620px) {
-        #StrmGuardPage .sg-tabbar { gap: 2px; padding: 4px; }
-        #StrmGuardPage .sg-tab { flex: 1 1 0; padding: 8px 1px; font-size: .70em; letter-spacing: -.2px; }
-        #StrmGuardPage #sgStatus { flex: 1 1 100% !important; text-align: left !important; margin-top: 6px !important; }
+        #StrmGuardPage .sg-tabbar { gap: 2px; padding: 4px }
+        #StrmGuardPage .sg-tab { flex: 1 1 0; padding: 8px 1px; font-size: .70em; letter-spacing: -.2px }
     }
-    #StrmGuardPage .sg-tab:hover { opacity: .92; background: rgba(128,128,128,.12); }
+    #StrmGuardPage .sg-tab:hover { opacity: .92; background: rgba(128,128,128,.12) }
     #StrmGuardPage .sg-tab.active {
         opacity: 1; font-weight: 600; color: #52b54b;
         background: rgba(82,181,75,.18); box-shadow: inset 0 -2px 0 #52b54b;
     }
 
-    #StrmGuardPage .sg-panel { display: none; }
-    #StrmGuardPage .sg-panel.active { display: block; }
+    /* 面板：一次只显示一个，由上面的页签切换 */
+    #StrmGuardPage .sg-panel { display: none }
+    #StrmGuardPage .sg-panel.active { display: block }
 
-    /* 每页开头一句话说明 */
-    #StrmGuardPage .sg-lead {
-        font-size: .85em; opacity: .6; line-height: 1.55; margin: 0 0 18px 0;
-        padding: 10px 12px; border-left: 3px solid rgba(82,181,75,.5);
-        background: rgba(128,128,128,.08); border-radius: 0 6px 6px 0;
-    }
+    /* 二次确认提示：页面内状态条，不再调 window.confirm */
+    #StrmGuardPage #sgStatus.sg-warn { color: #e0a020; font-weight: 600 }
 
-    /* ── 分区与字段 ── */
-    #StrmGuardPage .sg-sec { margin: 0 0 24px 0; }
-    #StrmGuardPage .sg-sec > h3 {
-        font-size: 1em; font-weight: 600; margin: 0 0 14px 0; padding: 0 0 8px 0;
-        border-bottom: 1px solid rgba(128,128,128,.22);
-    }
-    #StrmGuardPage .sg-field { margin: 0 0 18px 0; }
-    #StrmGuardPage .sg-field > label.sg-label { display: block; font-weight: 500; margin-bottom: 7px; }
+    /* 代理测试结果：成功正绿、失败红，延迟数字加粗 */
+    #StrmGuardPage .sg-proxy-out { white-space: pre-wrap; line-height: 1.65; font-size: .9em }
+    #StrmGuardPage .sg-proxy-out.ok { color: #28a745 }
+    #StrmGuardPage .sg-proxy-out.bad { color: #e06b6b }
+    #StrmGuardPage .sg-proxy-out b { font-weight: 700 }
+
     #StrmGuardPage .sg-field input[type=text],
     #StrmGuardPage .sg-field input[type=password],
     #StrmGuardPage .sg-field input[type=number],
     #StrmGuardPage .sg-field select {
-        width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 6px;
-        background: rgba(128,128,128,.12); color: inherit;
-        border: 1px solid rgba(128,128,128,.42); font-size: 1em; font-family: inherit;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 10px 12px;
+        border-radius: 6px;
+        background: rgba(128,128,128,.12);
+        color: inherit;
+        border: 1px solid rgba(128,128,128,.42);
+        font-size: 1em;
+        font-family: inherit;
     }
-    #StrmGuardPage .sg-field input:focus, #StrmGuardPage .sg-field select:focus {
-        outline: none; border-color: #52b54b;
-    }
-    #StrmGuardPage .sg-field input[type=number].sg-num { max-width: 200px; }
-    #StrmGuardPage .sg-switch {
-        display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 500; margin: 0;
-    }
-    #StrmGuardPage .sg-switch input[type=checkbox] {
-        width: 20px; height: 20px; margin: 0; accent-color: #52b54b; flex: 0 0 auto;
-    }
-    #StrmGuardPage .sg-hint {
-        color: inherit; opacity: .62; font-size: .82em; line-height: 1.5; margin-top: 7px;
-    }
-    #StrmGuardPage .sg-hint code {
-        background: rgba(128,128,128,.18); border-radius: 3px; padding: 0 4px; font-size: .95em;
-    }
-    #StrmGuardPage .sg-row-inline { display: flex; gap: 10px; align-items: center; }
-    #StrmGuardPage .sg-row-inline input[type=number] { max-width: 120px; }
 
-    /* ── 剧集范围 / 语言有序多选（0.1.23）── */
-    #StrmGuardPage .sg-checks { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+    #StrmGuardPage .sg-field input:focus, #StrmGuardPage .sg-field select:focus { outline: none; border-color: #52b54b }
+
+    #StrmGuardPage .sg-switch { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 500; margin: 0 }
+
+    #StrmGuardPage .sg-switch input[type=checkbox] { width: 20px; height: 20px; margin: 0; accent-color: #52b54b; flex: 0 0 auto }
+
+    #StrmGuardPage .sg-hint { color: inherit; opacity: .62; font-size: .82em; line-height: 1.5; margin-top: 7px }
+
+    #StrmGuardPage .sg-hint code { background: rgba(128,128,128,.18); border-radius: 3px; padding: 0 4px; font-size: .95em }
+
+    #StrmGuardPage .sg-row-inline { display: flex; gap: 10px; align-items: center }
+
+    #StrmGuardPage .sg-row-inline input[type=number] { max-width: 120px }
+
+    #StrmGuardPage .sg-checks { display: flex; flex-wrap: wrap; gap: 8px 18px }
+
     #StrmGuardPage .sg-checks label {
-        display: inline-flex; align-items: center; gap: 7px; cursor: pointer; font-size: .92em;
-        padding: 5px 10px; border-radius: 6px; background: rgba(128,128,128,.10);
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        cursor: pointer;
+        font-size: .92em;
+        padding: 5px 10px;
+        border-radius: 6px;
+        background: rgba(128,128,128,.10);
         border: 1px solid rgba(128,128,128,.22);
     }
-    #StrmGuardPage .sg-checks label.on { border-color: #52b54b; background: rgba(82,181,75,.14); }
-    #StrmGuardPage .sg-checks input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: #52b54b; }
-    #StrmGuardPage .sg-order { font-size: .82em; margin-top: 8px; opacity: .75; }
-    #StrmGuardPage .sg-order b { color: #52b54b; opacity: 1; }
 
-    /* ── API Key 账号池（0.1.19）── */
+    #StrmGuardPage .sg-checks label.on { border-color: #52b54b; background: rgba(82,181,75,.14) }
+
+    #StrmGuardPage .sg-checks input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: #52b54b }
+
+    #StrmGuardPage .sg-order { font-size: .82em; margin-top: 8px; opacity: .75 }
+
+    #StrmGuardPage .sg-order b { color: #52b54b; opacity: 1 }
+
     #StrmGuardPage .sg-field textarea.sg-textarea {
-        width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 6px;
-        background: rgba(128,128,128,.12); color: inherit; border: 1px solid rgba(128,128,128,.42);
-        font-size: .9em; line-height: 1.55; resize: vertical; min-height: 84px;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 10px 12px;
+        border-radius: 6px;
+        background: rgba(128,128,128,.12);
+        color: inherit;
+        border: 1px solid rgba(128,128,128,.42);
+        font-size: .9em;
+        line-height: 1.55;
+        resize: vertical;
+        min-height: 84px;
         font-family: ui-monospace, Consolas, "Courier New", monospace;
     }
-    #StrmGuardPage .sg-field textarea.sg-textarea:focus { outline: none; border-color: #52b54b; }
-    #StrmGuardPage .sg-pool-body { margin-top: 14px; padding-top: 12px; border-top: 1px dashed rgba(128,128,128,.32); }
-    #StrmGuardPage .sg-pool-res {
-        font-size: .82em; line-height: 1.75; margin-top: 10px; white-space: pre-wrap; opacity: .9;
-    }
-    #StrmGuardPage .sg-pool-res .k-ok { color: #5fbf7f; }
-    #StrmGuardPage .sg-pool-res .k-bad { color: #e06b6b; }
-    #StrmGuardPage .sg-pool-res .k-cool { color: #e0a37b; }
-    #StrmGuardPage details.sg-fold.sg-pool { background: rgba(82,181,75,.06); border-color: rgba(82,181,75,.34); }
 
-    /* ── 宽屏两列：同一分区里的字段并排，避免一条超长竖列 ── */
+    #StrmGuardPage .sg-field textarea.sg-textarea:focus { outline: none; border-color: #52b54b }
+
+    #StrmGuardPage .sg-pool-body { margin-top: 14px; padding-top: 12px; border-top: 1px dashed rgba(128,128,128,.32) }
+
+    #StrmGuardPage .sg-pool-res { font-size: .82em; line-height: 1.75; margin-top: 10px; white-space: pre-wrap; opacity: .9 }
+
+    #StrmGuardPage .sg-pool-res .k-ok { color: #5fbf7f }
+
+    #StrmGuardPage .sg-pool-res .k-bad { color: #e06b6b }
+
+    #StrmGuardPage .sg-pool-res .k-cool { color: #e0a37b }
+
+    #StrmGuardPage details.sg-fold.sg-pool { background: rgba(82,181,75,.06); border-color: rgba(82,181,75,.34) }
+
+    /* 响应式：(min-width: 900px) */
     @media (min-width: 900px) {
         #StrmGuardPage .sg-sec {
-            display: grid; grid-template-columns: 1fr 1fr; column-gap: 28px; align-items: start;
-        }
+        display: grid; grid-template-columns: 1fr 1fr; column-gap: 28px; align-items: start;
+    }
         #StrmGuardPage .sg-sec > h3,
         #StrmGuardPage .sg-sec > .sg-lead,
         #StrmGuardPage .sg-sec > .sg-hint,
@@ -130,163 +159,586 @@
         #StrmGuardPage .sg-sec > .sg-field.sg-wide { grid-column: 1 / -1; }
     }
 
-    /* ── 按钮 ── */
     #StrmGuardPage .sg-btn {
-        background: #52b54b; color: #fff; border: 0; border-radius: 6px; padding: 12px 18px;
-        cursor: pointer; font-size: 1em; font-family: inherit; width: 100%; margin-top: 6px;
+        background: #52b54b;
+        color: #fff;
+        border: 0;
+        border-radius: 6px;
+        padding: 12px 18px;
+        cursor: pointer;
+        font-size: 1em;
+        font-family: inherit;
+        width: 100%;
+        margin-top: 6px;
     }
-    #StrmGuardPage .sg-btn.secondary {
-        background: rgba(128,128,128,.2); color: inherit; width: auto; padding: 9px 14px;
-        margin: 0; font-size: .9em;
-    }
-    /* 灰描边小按钮：用于「测试」这类不写配置的动作 */
-    #StrmGuardPage .sg-btn.sg-btn-ghost {
-        width: auto; margin: 0; padding: 9px 16px; font-size: .9em;
-        background: transparent; color: inherit; border: 1px solid rgba(82,181,75,.75);
-    }
-    #StrmGuardPage .sg-btn.sg-btn-ghost:hover { background: rgba(82,181,75,.14); }
-    #StrmGuardPage .sg-btn:disabled { opacity: .55; cursor: default; }
-    #StrmGuardPage .sg-btn:active { transform: translateY(1px); }
-    #StrmGuardPage .sg-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px 0; }
-    #StrmGuardPage .sg-status { opacity: .8; font-size: .85em; min-height: 1.2em; margin: 8px 0; }
 
-    /* ── 表格 ── */
-    #StrmGuardPage .sg-tblwrap { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 10px 0 0 0; }
-    #StrmGuardPage .sg-table { width: 100%; min-width: 620px; border-collapse: collapse; font-size: .85em; }
-    #StrmGuardPage .sg-table th, #StrmGuardPage .sg-table td {
-        border-bottom: 1px solid rgba(128,128,128,.22); padding: 8px 6px; text-align: left; vertical-align: middle;
-    }
-    #StrmGuardPage .sg-table th { font-weight: 600; opacity: .8; white-space: nowrap; }
-    #StrmGuardPage .sg-table td:first-child, #StrmGuardPage .sg-table th:first-child { padding-left: 2px; }
-    #StrmGuardPage .sg-table .sg-ck { width: 34px; }
-    #StrmGuardPage .sg-table .sg-ck input[type=checkbox] {
-        width: 18px; height: 18px; margin: 0; accent-color: #52b54b; cursor: pointer;
-    }
-    #StrmGuardPage .sg-table .sg-on { color: #52b54b; }
-    #StrmGuardPage .sg-table .sg-off { opacity: .45; }
-    /* 可写 / 只读 徽标 */
-    #StrmGuardPage .sg-badge {
-        display: inline-block; padding: 1px 6px; border-radius: 3px; font-size: .78em;
-        border: 1px solid rgba(128,128,128,.45); opacity: .75; white-space: nowrap;
-    }
-    #StrmGuardPage .sg-badge.warn { border-color: rgba(224,163,123,.8); color: #e0a37b; opacity: 1; }
+    #StrmGuardPage .sg-btn.sg-btn-ghost { width: auto; margin: 0; padding: 9px 16px; font-size: .9em; background: transparent; color: inherit; border: 1px solid rgba(82,181,75,.75) }
 
-    /* ── 卡片：代理、体检概览等 ── */
-    #StrmGuardPage .sg-card {
-        border: 1px solid rgba(128,128,128,.28); border-radius: 8px;
-        background: rgba(128,128,128,.06); padding: 12px 14px; margin: 0 0 12px 0;
-    }
-    #StrmGuardPage .sg-card .sg-card-row {
-        display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px;
-    }
-    #StrmGuardPage .sg-card .sg-card-row:last-child { margin-bottom: 0; }
+    #StrmGuardPage .sg-btn.sg-btn-ghost:hover { background: rgba(82,181,75,.14) }
+
+    #StrmGuardPage .sg-btn:disabled { opacity: .55; cursor: default }
+
+    #StrmGuardPage .sg-btn:active { transform: translateY(1px) }
+
+    #StrmGuardPage .sg-table th, #StrmGuardPage .sg-table td { border-bottom: 1px solid rgba(128,128,128,.22); padding: 8px 6px; text-align: left; vertical-align: middle }
+
+    #StrmGuardPage .sg-table td:first-child, #StrmGuardPage .sg-table th:first-child { padding-left: 2px }
+
+    #StrmGuardPage .sg-table .sg-ck { width: 34px }
+
+    #StrmGuardPage .sg-table .sg-ck input[type=checkbox] { width: 18px; height: 18px; margin: 0; accent-color: #52b54b; cursor: pointer }
+
+    #StrmGuardPage .sg-table .sg-on { color: #52b54b }
+
+    #StrmGuardPage .sg-table .sg-off { opacity: .45 }
+
+    #StrmGuardPage .sg-badge { display: inline-block; padding: 1px 6px; border-radius: 3px; font-size: .78em; border: 1px solid rgba(128,128,128,.45); opacity: .75; white-space: nowrap }
+
+    #StrmGuardPage .sg-badge.warn { border-color: rgba(224,163,123,.8); color: #e0a37b; opacity: 1 }
+
+    #StrmGuardPage .sg-card { border: 1px solid rgba(128,128,128,.28); border-radius: 8px; background: rgba(128,128,128,.06); padding: 12px 14px; margin: 0 0 12px 0 }
+
+    #StrmGuardPage .sg-card .sg-card-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px }
+
+    #StrmGuardPage .sg-card .sg-card-row:last-child { margin-bottom: 0 }
+
     #StrmGuardPage .sg-card input[type=text] {
-        flex: 1 1 260px; min-width: 180px; box-sizing: border-box; padding: 10px 12px; border-radius: 6px;
-        background: rgba(128,128,128,.12); color: inherit; border: 1px solid rgba(128,128,128,.42);
-        font-size: 1em; font-family: inherit;
+        flex: 1 1 260px;
+        min-width: 180px;
+        box-sizing: border-box;
+        padding: 10px 12px;
+        border-radius: 6px;
+        background: rgba(128,128,128,.12);
+        color: inherit;
+        border: 1px solid rgba(128,128,128,.42);
+        font-size: 1em;
+        font-family: inherit;
     }
-    #StrmGuardPage .sg-card input[type=text]:focus { outline: none; border-color: #52b54b; }
 
-    /* ── 折叠块（免责声明 / 高级选项） ── */
-    #StrmGuardPage details.sg-fold {
-        border: 1px solid rgba(128,128,128,.28); border-radius: 8px;
-        background: rgba(128,128,128,.05); margin: 0 0 16px 0; overflow: hidden;
-    }
-    #StrmGuardPage details.sg-fold > summary {
-        list-style: none; cursor: pointer; padding: 11px 14px; font-size: .9em;
-        display: flex; align-items: center; gap: 8px; font-weight: 500;
-    }
-    #StrmGuardPage details.sg-fold > summary::-webkit-details-marker { display: none; }
-    #StrmGuardPage details.sg-fold > summary .sg-fold-caret {
-        margin-left: auto; transition: transform .15s; opacity: .55; font-size: .9em;
-    }
-    #StrmGuardPage details.sg-fold[open] > summary .sg-fold-caret { transform: rotate(180deg); }
-    #StrmGuardPage details.sg-fold[open] > summary { border-bottom: 1px solid rgba(128,128,128,.22); }
-    #StrmGuardPage details.sg-fold .sg-fold-body { padding: 12px 14px; }
-    #StrmGuardPage details.sg-fold.sg-disc { border-color: rgba(224,163,123,.45); background: rgba(224,163,123,.08); }
-    #StrmGuardPage details.sg-disc > summary { color: #e0a37b; }
-    #StrmGuardPage .sg-disc .sg-fold-body { font-size: .82em; line-height: 1.65; }
-    #StrmGuardPage .sg-disc p { margin: 0 0 6px 0; }
-    #StrmGuardPage .sg-disc p:last-child { margin: 0; }
+    #StrmGuardPage .sg-card input[type=text]:focus { outline: none; border-color: #52b54b }
 
-    /* ── 抓取器拖拽排序 ── */
-    #StrmGuardPage .sg-fetch {
-        border: 1px solid rgba(128,128,128,.3); border-radius: 8px;
-        background: rgba(128,128,128,.05); padding: 6px; min-height: 44px;
-    }
+    #StrmGuardPage details.sg-fold { border: 1px solid rgba(128,128,128,.28); border-radius: 8px; background: rgba(128,128,128,.05); margin: 0 0 16px 0; overflow: hidden }
+
+    #StrmGuardPage details.sg-fold > summary { list-style: none; cursor: pointer; padding: 11px 14px; font-size: .9em; display: flex; align-items: center; gap: 8px; font-weight: 500 }
+
+    #StrmGuardPage details.sg-fold > summary::-webkit-details-marker { display: none }
+
+    #StrmGuardPage details.sg-fold > summary .sg-fold-caret { margin-left: auto; transition: transform .15s; opacity: .55; font-size: .9em }
+
+    #StrmGuardPage details.sg-fold[open] > summary .sg-fold-caret { transform: rotate(180deg) }
+
+    #StrmGuardPage details.sg-fold[open] > summary { border-bottom: 1px solid rgba(128,128,128,.22) }
+
+    #StrmGuardPage details.sg-fold .sg-fold-body { padding: 12px 14px }
+
+    #StrmGuardPage details.sg-fold.sg-disc { border-color: rgba(224,163,123,.45); background: rgba(224,163,123,.08) }
+
+    #StrmGuardPage details.sg-disc > summary { color: #e0a37b }
+
+    #StrmGuardPage .sg-disc .sg-fold-body { font-size: .82em; line-height: 1.65 }
+
+    #StrmGuardPage .sg-disc p { margin: 0 0 6px 0 }
+
+    #StrmGuardPage .sg-disc p:last-child { margin: 0 }
+
+    #StrmGuardPage .sg-fetch { border: 1px solid rgba(128,128,128,.3); border-radius: 8px; background: rgba(128,128,128,.05); padding: 6px; min-height: 44px }
+
     #StrmGuardPage .sg-fetch-item {
-        display: flex; align-items: center; gap: 10px; padding: 9px 10px; margin: 2px 0;
-        border-radius: 6px; background: rgba(128,128,128,.12); cursor: grab; font-size: .9em;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 9px 10px;
+        margin: 2px 0;
+        border-radius: 6px;
+        background: rgba(128,128,128,.12);
+        cursor: grab;
+        font-size: .9em;
         border: 1px solid transparent;
     }
-    #StrmGuardPage .sg-fetch-item:active { cursor: grabbing; }
-    #StrmGuardPage .sg-fetch-item.dragging { opacity: .4; border-color: #52b54b; }
+
+    #StrmGuardPage .sg-fetch-item:active { cursor: grabbing }
+
+    #StrmGuardPage .sg-fetch-item.dragging { opacity: .4; border-color: #52b54b }
+
     #StrmGuardPage .sg-fetch-item .sg-fetch-idx {
-        flex: 0 0 22px; height: 22px; line-height: 22px; text-align: center; border-radius: 50%;
-        background: rgba(82,181,75,.22); color: #52b54b; font-size: .78em; font-weight: 600;
+        flex: 0 0 22px;
+        height: 22px;
+        line-height: 22px;
+        text-align: center;
+        border-radius: 50%;
+        background: rgba(82,181,75,.22);
+        color: #52b54b;
+        font-size: .78em;
+        font-weight: 600;
     }
-    #StrmGuardPage .sg-fetch-item .sg-fetch-name { flex: 1 1 auto; }
-    #StrmGuardPage .sg-fetch-item .sg-fetch-id { font-size: .76em; opacity: .45; }
-    #StrmGuardPage .sg-fetch-item .sg-grip { opacity: .45; font-size: .95em; letter-spacing: -1px; }
-    /* 0.1.29：抓取器列表加了「启用」勾选框，未启用的灰掉但仍可拖动 */
-    #StrmGuardPage .sg-fetch-item .sg-fetch-on { width: 16px; height: 16px; margin: 0 2px 0 0; accent-color: #52b54b; flex: 0 0 auto; }
-    #StrmGuardPage .sg-fetch-item.sg-fetch-off { opacity: .5; border-style: dashed; }
-    #StrmGuardPage .sg-fetch-empty { padding: 12px 10px; font-size: .85em; opacity: .55; }
 
-    /* ── 版本信息块 ── */
-    #StrmGuardPage .sg-ver {
-        border: 1px solid rgba(128,128,128,.28); border-radius: 8px;
-        background: rgba(128,128,128,.06); padding: 4px 12px; margin: 0 0 10px 0;
-    }
-    #StrmGuardPage .sg-ver-row {
-        display: flex; gap: 12px; align-items: baseline; padding: 8px 0;
-        border-bottom: 1px dashed rgba(128,128,128,.22); font-size: .88em;
-    }
-    #StrmGuardPage .sg-ver-row:last-child { border-bottom: 0; }
-    #StrmGuardPage .sg-ver-row > span { flex: 0 0 84px; opacity: .6; }
-    #StrmGuardPage .sg-ver-row > b, #StrmGuardPage .sg-ver-row > a {
-        flex: 1 1 auto; font-weight: 600; word-break: break-all; color: inherit;
-    }
-    #StrmGuardPage .sg-ver-row > a { color: #52b54b; text-decoration: none; }
+    #StrmGuardPage .sg-fetch-item .sg-fetch-name { flex: 1 1 auto }
 
-    /* ── 媒体库多选下拉（带勾选框的下拉，勾选顺序即优先级） ──
-       用行内展开而不是浮层，避免依赖具体主题底色；两种主题下都靠半透明灰自适应。 */
+    #StrmGuardPage .sg-fetch-item .sg-fetch-id { font-size: .76em; opacity: .45 }
+
+    #StrmGuardPage .sg-fetch-item .sg-grip { opacity: .45; font-size: .95em; letter-spacing: -1px }
+
+    #StrmGuardPage .sg-fetch-item .sg-fetch-on { width: 16px; height: 16px; margin: 0 2px 0 0; accent-color: #52b54b; flex: 0 0 auto }
+
+    #StrmGuardPage .sg-fetch-item.sg-fetch-off { opacity: .5; border-style: dashed }
+
+    #StrmGuardPage .sg-fetch-empty { padding: 12px 10px; font-size: .85em; opacity: .55 }
+
+    #StrmGuardPage .sg-field-fixed { outline: 2px solid #d9a441 !important; background: #fff8e6 !important }
+
+    #StrmGuardPage .sg-ver { border: 1px solid rgba(128,128,128,.28); border-radius: 8px; background: rgba(128,128,128,.06); padding: 4px 12px; margin: 0 0 10px 0 }
+
+    #StrmGuardPage .sg-ver-row { display: flex; gap: 12px; align-items: baseline; padding: 8px 0; border-bottom: 1px dashed rgba(128,128,128,.22); font-size: .88em }
+
+    #StrmGuardPage .sg-ver-row:last-child { border-bottom: 0 }
+
+    #StrmGuardPage .sg-ver-row > span { flex: 0 0 84px; opacity: .6 }
+
+    #StrmGuardPage .sg-ver-row > b, #StrmGuardPage .sg-ver-row > a { flex: 1 1 auto; font-weight: 600; word-break: break-all; color: inherit }
+
+    #StrmGuardPage .sg-ver-row > a { color: #52b54b; text-decoration: none }
+
     #StrmGuardPage .sg-ms-btn {
-        display: flex; align-items: center; gap: 8px; width: 100%; box-sizing: border-box;
-        padding: 10px 12px; border-radius: 6px; background: rgba(128,128,128,.12);
-        border: 1px solid rgba(128,128,128,.42); color: inherit; font: inherit;
-        cursor: pointer; text-align: left;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 10px 12px;
+        border-radius: 6px;
+        background: rgba(128,128,128,.12);
+        border: 1px solid rgba(128,128,128,.42);
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+        text-align: left;
     }
-    #StrmGuardPage .sg-ms-btn:focus { outline: none; border-color: #52b54b; }
-    #StrmGuardPage .sg-ms-text { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    #StrmGuardPage .sg-ms-caret { flex: 0 0 auto; opacity: .55; font-size: .9em; }
-    #StrmGuardPage .sg-ms.open .sg-ms-btn { border-color: #52b54b; }
-    #StrmGuardPage .sg-ms.open .sg-ms-caret { transform: rotate(180deg); }
-    #StrmGuardPage .sg-ms-panel {
-        margin-top: 6px; padding: 8px; border-radius: 8px;
-        border: 1px solid rgba(128,128,128,.35); background: rgba(128,128,128,.08);
-    }
-    #StrmGuardPage .sg-ms-panel[hidden] { display: none; }
+
+    #StrmGuardPage .sg-ms-btn:focus { outline: none; border-color: #52b54b }
+
+    #StrmGuardPage .sg-ms-text { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+
+    #StrmGuardPage .sg-ms-caret { flex: 0 0 auto; opacity: .55; font-size: .9em }
+
+    #StrmGuardPage .sg-ms.open .sg-ms-btn { border-color: #52b54b }
+
+    #StrmGuardPage .sg-ms.open .sg-ms-caret { transform: rotate(180deg) }
+
+    #StrmGuardPage .sg-ms-panel { margin-top: 6px; padding: 8px; border-radius: 8px; border: 1px solid rgba(128,128,128,.35); background: rgba(128,128,128,.08) }
+
+    #StrmGuardPage .sg-ms-panel[hidden] { display: none }
+
     #StrmGuardPage .sg-ms-tools {
-        display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-        padding: 2px 2px 8px 2px; margin-bottom: 6px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        padding: 2px 2px 8px 2px;
+        margin-bottom: 6px;
         border-bottom: 1px solid rgba(128,128,128,.22);
     }
-    #StrmGuardPage .sg-mini { padding: 5px 10px !important; font-size: .82em !important; }
-    #StrmGuardPage .sg-ms-count { margin-left: auto; font-size: .8em; opacity: .6; }
-    #StrmGuardPage .sg-ms-list { max-height: 264px; overflow-y: auto; }
-    #StrmGuardPage .sg-ms-item {
-        display: flex; align-items: center; gap: 10px; padding: 8px 10px;
-        border-radius: 5px; cursor: pointer; font-size: .92em; line-height: 1.35;
+
+    #StrmGuardPage .sg-mini { padding: 5px 10px !important; font-size: .82em !important }
+
+    #StrmGuardPage .sg-ms-count { margin-left: auto; font-size: .8em; opacity: .6 }
+
+    #StrmGuardPage .sg-ms-list { max-height: 264px; overflow-y: auto }
+
+    #StrmGuardPage .sg-ms-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 5px; cursor: pointer; font-size: .92em; line-height: 1.35 }
+
+    #StrmGuardPage .sg-ms-item:hover { background: rgba(82,181,75,.12) }
+
+    #StrmGuardPage .sg-ms-item input[type=checkbox] { width: 18px; height: 18px; margin: 0; flex: 0 0 auto; accent-color: #52b54b }
+
+    #StrmGuardPage .sg-ms-item span.sg-ms-name { flex: 1 1 auto; word-break: break-all }
+
+    #StrmGuardPage .sg-ms-item em { font-style: normal; font-size: .78em; opacity: .5; flex: 0 0 auto }
+
+    #StrmGuardPage .sg-ms-empty { padding: 12px 10px; font-size: .85em; opacity: .55 }
+
+    #StrmGuardPage .sg-sec > h3::before { content: ''; position: absolute; left: 0; top: .16em; bottom: .16em; width: 3px; background: #52b54b; border-radius: 2px }
+
+    #StrmGuardPage .sg-lead { font-size: .82em; opacity: .5; line-height: 1.55; margin: 0 0 14px 0; padding: 0 2px; border-left: 0; background: transparent; border-radius: 0 }
+
+    #StrmGuardPage .sg-field {
+        margin: 0;
+        display: grid;
+        grid-template-columns: 244px minmax(0, 1fr);
+        column-gap: 22px;
+        row-gap: 0;
+        align-items: start;
+        padding: 7px 0;
+        border-top: 1px solid rgba(128,128,128,.10);
     }
-    #StrmGuardPage .sg-ms-item:hover { background: rgba(82,181,75,.12); }
-    #StrmGuardPage .sg-ms-item input[type=checkbox] {
-        width: 18px; height: 18px; margin: 0; flex: 0 0 auto; accent-color: #52b54b;
+
+    #StrmGuardPage .sg-sec > .sg-field:first-of-type { border-top: 0 }
+
+    #StrmGuardPage .sg-field > label.sg-label {
+        display: block;
+        font-weight: 500;
+        margin-bottom: 7px;
+        grid-column: 1;
+        margin: 9px 0 0 0;
+        text-align: right;
+        font-size: .92em;
+        line-height: 1.45;
+        opacity: .92;
     }
-    #StrmGuardPage .sg-ms-item span.sg-ms-name { flex: 1 1 auto; word-break: break-all; }
-    #StrmGuardPage .sg-ms-item em { font-style: normal; font-size: .78em; opacity: .5; flex: 0 0 auto; }
-    #StrmGuardPage .sg-ms-empty { padding: 12px 10px; font-size: .85em; opacity: .55; }
-</style>
+
+    #StrmGuardPage .sg-field > label.sg-switch { grid-column: 2; justify-content: flex-start; margin: 2px 0 0 0; font-weight: 500; font-size: .93em; text-align: left }
+
+    #StrmGuardPage .sg-field > input[type=text],
+    #StrmGuardPage .sg-field > input[type=password],
+    #StrmGuardPage .sg-field > input[type=number],
+    #StrmGuardPage .sg-field > select,
+    #StrmGuardPage .sg-field > textarea,
+    #StrmGuardPage .sg-field > .sg-checks,
+    #StrmGuardPage .sg-field > .sg-row-inline {
+        grid-column: 2;
+        max-width: 560px;
+    }
+
+    #StrmGuardPage .sg-field input[type=number].sg-num { max-width: 150px; width: 150px }
+
+    #StrmGuardPage .sg-field > .sg-row-inline { display: flex; align-items: center; gap: 10px }
+
+    #StrmGuardPage .sg-field > .sg-row-inline input[type=number] { max-width: 110px }
+
+    #StrmGuardPage .sg-field > .sg-hint { grid-column: 2; max-width: 560px; margin: 6px 0 0 0; opacity: .66; font-size: .80em; line-height: 1.66 }
+
+    #StrmGuardPage .sg-field > *:not(label.sg-label):not(label.sg-switch):not(.sg-hint) { grid-column: 2 }
+
+    #StrmGuardPage .sg-field:not(:has(> label.sg-label)):not(:has(> label.sg-switch)) { grid-template-columns: 244px minmax(0, 1fr) }
+
+    #StrmGuardPage .sg-field.sg-wide { grid-template-columns: 244px minmax(0, 1fr) }
+
+    #StrmGuardPage .sg-field.sg-wide > *:not(label.sg-label) { max-width: none }
+
+    #StrmGuardPage .sg-sec > .sg-field.sg-wide > label.sg-label { text-align: right; margin: 9px 0 0 0 }
+
+    #StrmGuardPage .sg-field > label.sg-switch + .sg-hint { margin-left: 30px }
+
+    /* 响应式：(max-width: 760px) */
+    @media (max-width: 760px) {
+        #StrmGuardPage .sg-field,
+        #StrmGuardPage .sg-field.sg-wide { grid-template-columns: minmax(0, 1fr); }
+        #StrmGuardPage .sg-field > label.sg-label,
+        #StrmGuardPage .sg-sec > .sg-field.sg-wide > label.sg-label {
+        grid-column: 1 !important; text-align: left; margin: 0 0 6px 0;
+    }
+        #StrmGuardPage .sg-field > * { grid-column: 1 !important; }
+        #StrmGuardPage .sg-field > label.sg-switch + .sg-hint { margin-left: 0; }
+        #StrmGuardPage .sg-sec { padding: 13px 14px 15px 14px; }
+    }
+
+    #StrmGuardPage .sg-toolbar { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px 0 }
+
+    #StrmGuardPage .sg-toolbar .sg-btn.secondary { padding: 6px 11px; font-size: .82em }
+
+    #StrmGuardPage .sg-status { opacity: .5; font-size: .78em; min-height: 1.2em; margin: 8px 0; transition: opacity .4s }
+
+    #StrmGuardPage .sg-k {
+        display: inline-block;
+        padding: 0 5px;
+        margin-right: 5px;
+        border-radius: 3px;
+        background: rgba(128,128,128,.18);
+        font-size: .95em;
+        font-weight: 600;
+        line-height: 1.5;
+        letter-spacing: .2px;
+    }
+
+
+
+    #StrmGuardPage .sg-sec.sg-switchgrid { display: grid; grid-template-columns: 1fr 1fr; column-gap: 30px; row-gap: 0 }
+
+    #StrmGuardPage .sg-sec.sg-switchgrid > h3 { grid-column: 1 / -1 }
+
+    #StrmGuardPage .sg-sec.sg-switchgrid > .sg-field { grid-template-columns: minmax(0, 1fr); border-top: 0; padding: 8px 0 }
+
+    #StrmGuardPage .sg-sec.sg-switchgrid > .sg-field > label.sg-switch { grid-column: 1 }
+
+    #StrmGuardPage .sg-sec.sg-switchgrid > .sg-field > .sg-hint { grid-column: 1; margin-left: 30px }
+
+    #StrmGuardPage .sg-table { width: 100%; min-width: 520px; border-collapse: collapse; font-size: .85em; font-variant-numeric: tabular-nums }
+
+    #StrmGuardPage .sg-table tbody tr:nth-child(even) { background: rgba(128,128,128,.05) }
+
+    #StrmGuardPage .sg-table tbody tr:hover { background: rgba(82,181,75,.09) }
+
+    #StrmGuardPage .sg-table th { font-weight: 600; opacity: .58; white-space: nowrap; font-size: .9em; letter-spacing: .3px }
+
+    #StrmGuardPage .sg-table td { line-height: 1.5 }
+
+    #StrmGuardPage .sg-table tr.sg-empty td { text-align: center; padding: 22px 8px; opacity: .45; font-size: .95em; border-bottom: 0 }
+
+    #StrmGuardPage .sg-table tr.sg-empty:hover { background: transparent }
+
+    #StrmGuardPage .sg-sec.sg-danger { border-color: rgba(224,107,107,.45); background: rgba(224,107,107,.05) }
+
+    #StrmGuardPage .sg-sec.sg-danger > h3::before { background: #e06b6b }
+
+    #StrmGuardPage .sg-sec.sg-beta > h3::after {
+        content: '实验性';
+        margin-left: 8px;
+        padding: 1px 6px;
+        border-radius: 3px;
+        font-size: .72em;
+        font-weight: 500;
+        color: #e0a37b;
+        border: 1px solid rgba(224,163,123,.6);
+        vertical-align: 1px;
+    }
+
+    #StrmGuardPage .sg-wrap,
+    #StrmGuardPage .sg-panel,
+    #StrmGuardPage .sg-sec { min-width: 0 }
+
+    #StrmGuardPage .sg-tblwrap { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 10px 0 0 0; max-width: 100% }
+
+    /* 响应式：(max-width: 760px) */
+    @media (max-width: 760px) {
+        #StrmGuardPage { min-width: 0; overflow-x: hidden; }
+        #StrmGuardPage .sg-wrap { padding-left: 10px; padding-right: 10px; }
+        #StrmGuardPage .sg-table { min-width: 520px; font-size: .82em; }
+        #StrmGuardPage .sg-tblwrap { overflow-x: auto; }
+        #StrmGuardPage .sg-table td, #StrmGuardPage .sg-table th { white-space: nowrap; }
+        #StrmGuardPage .sg-sec.sg-switchgrid { grid-template-columns: 1fr; }
+        #StrmGuardPage .sg-btn.sg-save { box-shadow: 0 -10px 16px -12px rgba(0,0,0,.7); }
+    }
+
+
+
+
+    #StrmGuardPage .sg-sec > h3 {
+        font-size: 1.05em;
+        font-weight: 700;
+        margin: 0 -20px 14px;
+        padding: 10px 20px 10px 18px;
+        border-bottom: 1px solid rgba(128,128,128,.18);
+        letter-spacing: .2px;
+        position: relative;
+        opacity: .95;
+        background: rgba(128,128,128,.085);
+        border-left: 4px solid #4caf50;
+    }
+
+    #StrmGuardPage .sg-sec.sg-danger > h3 { border-left-color: #e05c5c; background: rgba(224,92,92,.12) }
+
+    #StrmGuardPage .sg-sec.sg-beta > h3 { border-left-color: #e9b96a }
+
+    #StrmGuardPage .sg-sec.sg-2col { display: grid; grid-template-columns: 1fr 1fr; column-gap: 28px; align-items: start }
+
+    #StrmGuardPage .sg-sec.sg-2col > h3,
+    #StrmGuardPage .sg-sec.sg-2col > .sg-hint,
+    #StrmGuardPage .sg-sec.sg-2col > .sg-lead,
+    #StrmGuardPage .sg-sec.sg-2col > .sg-wide,
+    #StrmGuardPage .sg-sec.sg-2col > .sg-subgrid,
+    #StrmGuardPage .sg-sec.sg-2col > .sg-status,
+    #StrmGuardPage .sg-sec.sg-2col > details,
+    #StrmGuardPage .sg-sec.sg-2col > .sg-btn {
+        grid-column: 1 / -1;
+    }
+
+    #StrmGuardPage .sg-sec.sg-2col > .sg-field,
+    #StrmGuardPage .sg-subgrid > .sg-field { display: block; padding: 9px 0; border-top: 1px solid rgba(128,128,128,.14) }
+
+    #StrmGuardPage .sg-sec.sg-2col > .sg-field > .sg-label,
+    #StrmGuardPage .sg-subgrid > .sg-field > .sg-label { display: block; text-align: left; margin: 0 0 5px; max-width: none }
+
+    #StrmGuardPage .sg-sec.sg-2col > .sg-field > .sg-hint,
+    #StrmGuardPage .sg-subgrid > .sg-field > .sg-hint { margin-left: 0; grid-column: auto }
+
+    #StrmGuardPage .sg-sec.sg-2col > .sg-field > input,
+    #StrmGuardPage .sg-sec.sg-2col > .sg-field > select,
+    #StrmGuardPage .sg-subgrid > .sg-field > input,
+    #StrmGuardPage .sg-subgrid > .sg-field > select {
+        grid-column: auto;
+        max-width: none;
+        width: 100%;
+    }
+
+    #StrmGuardPage .sg-sec.sg-2col > .sg-field > input.sg-num,
+    #StrmGuardPage .sg-subgrid > .sg-field > input.sg-num { width: 100% }
+
+    #StrmGuardPage .sg-sec.sg-2col > .sg-field.sg-wide,
+    #StrmGuardPage .sg-subgrid > .sg-field.sg-wide { display: block; grid-column: 1 / -1 }
+
+    #StrmGuardPage .sg-sec.sg-2col > .sg-field.sg-wide > label.sg-label,
+    #StrmGuardPage .sg-subgrid > .sg-field.sg-wide > label.sg-label,
+    #StrmGuardPage .sg-sec.sg-fetchcols > .sg-field.sg-wide > label.sg-label {
+        display: block;
+        text-align: left;
+        margin: 0 0 5px;
+        max-width: none;
+    }
+
+    #StrmGuardPage .sg-sec.sg-2col > .sg-field.sg-wide > .sg-hint,
+    #StrmGuardPage .sg-subgrid > .sg-field.sg-wide > .sg-hint { margin-left: 0 }
+
+    #StrmGuardPage .sg-sec.sg-2col > .sg-field.sg-wide > input.sg-num,
+    #StrmGuardPage .sg-subgrid > .sg-field.sg-wide > input.sg-num { width: 100% }
+
+    #StrmGuardPage .sg-sec.sg-fetchcols > .sg-field.sg-wide { grid-column: auto }
+
+    #StrmGuardPage .sg-sec.sg-fetchcols .sg-fetch { max-height: 300px; overflow-y: auto }
+
+    #StrmGuardPage .sg-sec.sg-fetchcols .sg-toolbar { flex-wrap: wrap; gap: 6px }
+
+    #StrmGuardPage .sg-subgrid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        column-gap: 28px;
+        align-items: start;
+        margin-top: 18px;
+        padding-top: 16px;
+        border-top: 1px dashed rgba(128,128,128,.35);
+    }
+
+    #StrmGuardPage .sg-subgrid > .sg-sub { grid-column: 1 / -1; font-size: 1.01em; font-weight: 700; padding-left: 10px; border-left: 4px solid #e9b96a; margin-bottom: 4px }
+
+    #StrmGuardPage .sg-subgrid > .sg-hint,
+    #StrmGuardPage .sg-subgrid > .sg-wide,
+    #StrmGuardPage .sg-subgrid > .sg-status,
+    #StrmGuardPage .sg-subgrid > details,
+    #StrmGuardPage .sg-subgrid > .sg-fold {
+        grid-column: 1 / -1;
+    }
+
+    #StrmGuardPage .sg-pair { display: grid; grid-template-columns: 1fr 1fr; column-gap: 28px; align-items: start; padding: 6px 0 }
+
+    #StrmGuardPage .sg-pair > .sg-field { display: block; padding: 0; border: 0 }
+
+    #StrmGuardPage .sg-pair > .sg-field > .sg-label { display: block; text-align: left; margin: 0 0 5px; max-width: none }
+
+    #StrmGuardPage .sg-pair > .sg-field > .sg-hint { margin-left: 0; grid-column: auto }
+
+    #StrmGuardPage .sg-pair > .sg-field > select { grid-column: auto; width: 100%; max-width: none }
+
+    /* 响应式：(max-width: 900px) */
+    @media (max-width: 900px) {
+        #StrmGuardPage .sg-sec.sg-2col,
+        #StrmGuardPage .sg-subgrid,
+        #StrmGuardPage .sg-pair { grid-template-columns: 1fr; }
+    }
+
+
+
+
+
+    /* 响应式：(max-width: 620px) */
+    @media (max-width: 620px) {
+    }
+
+
+
+
+
+
+
+    #StrmGuardPage .sg-sec {
+        margin: 0 0 14px 0;
+        display: block;
+        background: rgba(128,128,128,.055);
+        border: 1px solid rgba(128,128,128,.20);
+        border-radius: 10px;
+        padding: 0 20px 18px;
+        margin-bottom: 18px;
+        overflow: hidden;
+        scroll-margin-top: 104px;
+    }
+
+    #StrmGuardPage .sg-btn.secondary { background: #52b54b; color: #fff; width: auto; padding: 9px 14px; margin: 0; font-size: .9em; border-color: #52b54b }
+
+    #StrmGuardPage .sg-btn.secondary:hover { background: #47a041; border-color: #47a041 }
+
+    #StrmGuardPage .sg-btn.sg-save {
+        position: static;
+        bottom: 12px;
+        z-index: 6;
+        width: auto;
+        min-width: 180px;
+        display: block;
+        margin: 14px auto 10px;
+        padding: 10px 22px;
+        box-shadow: none;
+        max-width: 240px;
+    }
+
+    #StrmGuardPage #sgMissingLibs {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+        gap: 8px 18px;
+        max-height: 340px;
+        overflow-y: auto;
+        border: 1px solid rgba(128,128,128,.22);
+        border-radius: 8px;
+        padding: 10px 12px;
+        background: rgba(128,128,128,.05);
+    }
+
+    #StrmGuardPage #sgMissingLibs label { display: flex; align-items: center; gap: 6px; min-width: 0 }
+
+    #StrmGuardPage #sgMissingLibs label > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+
+    #StrmGuardPage #sgMissingRun,
+    #StrmGuardPage #sgMissingFill { width: auto; flex: 0 0 auto; margin-top: 0 }
+
+    #StrmGuardPage #sgMissingFill { margin-left: auto }
+
+    #StrmGuardPage #sgProxyResult,
+    #StrmGuardPage #sgProxyProviderResult { white-space: pre-wrap; line-height: 1.7; word-break: break-word }
+
+    #StrmGuardPage .sg-field.sg-stack { display: block }
+
+    #StrmGuardPage .sg-field.sg-stack > .sg-label-top { display: block; margin: 0 0 6px 0; text-align: left; font-size: .92em; opacity: .85 }
+
+    #StrmGuardPage .sg-tblwrap th.sg-res-th { color: #52b54b; font-size: .92em; font-weight: 600; letter-spacing: .3px }
+
+    #StrmGuardPage .sg-toolbar.sg-actions { align-items: flex-start; gap: 18px }
+
+    #StrmGuardPage .sg-action { flex: 1 1 340px; min-width: 280px }
+
+    #StrmGuardPage .sg-action > .sg-btn { width: auto; margin-top: 0 }
+
+    #StrmGuardPage .sg-action > .sg-hint { margin: 8px 0 0 0 }
+
+    #StrmGuardPage .sg-tag { display: inline-block; padding: 1px 9px; border-radius: 10px; font-size: .82em; line-height: 1.7; white-space: nowrap }
+
+    #StrmGuardPage .sg-tag-now { color: #52b54b; border: 1px solid rgba(82,181,75,.6); background: rgba(82,181,75,.12) }
+
+    #StrmGuardPage .sg-tag-reboot { color: #d99a3f; border: 1px solid rgba(217,154,63,.6); background: rgba(217,154,63,.12) }
+
+    #StrmGuardPage .sg-tblwrap th.sg-mode-th { width: 96px }
+
+    #StrmGuardPage .sg-field.sg-missbox { display: block }
+
+    #StrmGuardPage .sg-field.sg-missbox > .sg-label { display: block; margin: 0 0 6px 0 }
+
+    #StrmGuardPage .sg-field.sg-missbox > #sgMissingLibs { width: 100%; box-sizing: border-box }
+
+    #StrmGuardPage .sg-wrap { max-width: 1060px; padding: 0 6px 40px 6px; padding-bottom: 24px }
+
+    #StrmGuardPage .sg-select {
+        min-width: 132px;
+        padding: 6px 10px;
+        border-radius: 8px;
+        border: 1px solid rgba(128,128,128,.42);
+        background: rgba(128,128,128,.10);
+        color: inherit;
+        font-size: .95em;
+        line-height: 1.4;
+    }
+
+    #StrmGuardPage .sg-select:focus { outline: 2px solid rgba(82,181,75,.55); outline-offset: 1px }
+
+    #StrmGuardPage .sg-actionrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px }
+
+    #StrmGuardPage .sg-actionrow .sg-btn { flex: 0 0 auto }
+
+    #StrmGuardPage .sg-field .sg-actionrow .sg-select { width: 168px; max-width: 168px; flex: 0 0 auto; padding: 7px 10px }
+    </style>
 
 <div class="content-primary sg-wrap">
 
@@ -295,18 +747,17 @@
         <button type="button" role="tab" aria-selected="false" class="sg-tab" data-tab="probe">媒体信息探测</button>
         <button type="button" role="tab" aria-selected="false" class="sg-tab" data-tab="scrape">刮削源管理</button>
         <button type="button" role="tab" aria-selected="false" class="sg-tab" data-tab="library">媒体库设置</button>
-        <button type="button" role="tab" aria-selected="false" class="sg-tab" data-tab="health">服务端体检</button>
+        <button type="button" role="tab" aria-selected="false" class="sg-tab" data-tab="health">服务端优化</button>
         <button type="button" role="tab" aria-selected="false" class="sg-tab" data-tab="lab">实验性功能</button>
     </div>
 
     <div class="sg-toolbar" style="align-items:center">
-        <button type="button" class="sg-btn secondary" id="sgReload">重新载入</button>
-        <button type="button" class="sg-btn secondary" id="sgStatusBtn">刷新状态</button>
-        <span id="sgStatus" class="sg-status" style="margin:0;flex:1 1 auto;text-align:right"></span>
+        <span id="sgStatus" class="sg-status" style="margin:0;flex:1 1 auto;text-align:left"></span>
     </div>
 
     <!-- ══════════ 1. StrmGuard ══════════ -->
     <div class="sg-panel active" id="sgPanel-home">
+
 
         <details class="sg-fold sg-disc">
             <summary>免责声明（点一下展开）<span class="sg-fold-caret">▾</span></summary>
@@ -337,7 +788,7 @@
             </div>
             <div class="sg-field">
                 <label class="sg-switch"><input type="checkbox" id="EnableScrape" /><span>中文刮削（TMDB）</span></label>
-                <div class="sg-hint">给缺元数据的条目补简介、标题、海报。已开 Emby 自带 TMDb 抓取器时可只留插件这一条。</div>
+                <div class="sg-hint">给缺元数据的条目补简介、标题、海报。已开 Emby 自带 TMDb 元数据获取器时可只留插件这一条。</div>
             </div>
             <div class="sg-field">
                 <label class="sg-switch"><input type="checkbox" id="EnableSubtitle" /><span>字幕落地（OpenSubtitles）</span></label>
@@ -368,17 +819,8 @@
             </div>
         </div>
 
-        <div class="sg-sec">
-            <h3>播放感知与每日维护</h3>
-            <div class="sg-field">
-                <label class="sg-switch"><input type="checkbox" id="PauseOnPlayback" /><span>有人在看时不干活</span></label>
-                <div class="sg-hint">检测到任意会话正在播放，所有 strm 任务自动让路（静默时段同理）。建议常开。</div>
-            </div>
-            <div class="sg-field">
-                <label class="sg-switch"><input type="checkbox" id="EnableMaintenance" /><span>启用每日维护任务</span></label>
-                <div class="sg-hint">每天 04:00 记录服务端体检报告并做一次内存回收。</div>
-            </div>
-        </div>
+        <button type="button" class="sg-btn sg-save" data-save>应用</button>
+
 
         <div class="sg-sec">
             <h3>媒体库范围</h3>
@@ -387,8 +829,8 @@
                 <b>全部只处理这里勾选的库</b>。一个都不勾 = 全部库（含以后新增的）。
                 与「媒体库设置」页的勾选是同一份数据，改哪边都会同步。
             </div>
-            <div class="sg-field sg-wide">
-                <label class="sg-label" for="sgLibPickerBtn">媒体库范围（多选下拉）</label>
+            <div class="sg-field sg-wide sg-stack">
+                <div class="sg-label sg-label-top">媒体库范围（多选下拉）</div>
                 <div class="sg-ms" id="sgLibPicker">
                     <button type="button" class="sg-ms-btn" id="sgLibPickerBtn" data-ms-toggle="sgLibPicker" aria-expanded="false">
                         <span class="sg-ms-text" id="sgLibPickerText">全部媒体库（未限制）</span>
@@ -413,10 +855,66 @@
         </div>
 
         <div class="sg-sec">
+            <h3>播放感知与每日维护</h3>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="PauseOnPlayback" /><span>有人在看时不干活</span></label>
+                <div class="sg-hint">
+                    <b>默认关闭。</b>打开后：只要 Emby 上有任意会话正在播放（直连、转码都算），
+                    入库 / 探测 / 刮削 / 字幕任务都会先让路，等播放停下来再继续。<br />
+                    网盘带宽紧张、几个人的盘共用一个账号时建议打开；纯冷库、平时没人看片可以关掉，让任务连着跑完。
+                </div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="EnableMaintenance" /><span>启用每日维护任务</span></label>
+                <div class="sg-hint">
+                    <b>默认关闭。</b>打开后：每天到点写一份服务端优化报告（库体积、缓存、连接数、待办项）并做一次内存回收。<br />
+                    只在排障期或长期挂机时开。它不改任何库数据，只在那一刻多一点磁盘 IO。
+                </div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="MaintenanceHour">每日维护时间</label>
+                <div class="sg-actionrow">
+                    <select class="sg-select" id="MaintenanceHour">
+                        <option value="0">00:00</option>
+                        <option value="1">01:00</option>
+                        <option value="2">02:00</option>
+                        <option value="3">03:00</option>
+                        <option value="4">04:00</option>
+                        <option value="5">05:00</option>
+                        <option value="6">06:00</option>
+                        <option value="7">07:00</option>
+                        <option value="8">08:00</option>
+                        <option value="9">09:00</option>
+                        <option value="10">10:00</option>
+                        <option value="11">11:00</option>
+                        <option value="12">12:00</option>
+                        <option value="13">13:00</option>
+                        <option value="14">14:00</option>
+                        <option value="15">15:00</option>
+                        <option value="16">16:00</option>
+                        <option value="17">17:00</option>
+                        <option value="18">18:00</option>
+                        <option value="19">19:00</option>
+                        <option value="20">20:00</option>
+                        <option value="21">21:00</option>
+                        <option value="22">22:00</option>
+                        <option value="23">23:00</option>
+                    </select>
+                    <button type="button" class="sg-btn sg-btn-ghost" data-save>应用</button>
+                </div>
+                <div class="sg-hint">
+                    点「应用」＝保存配置，并<b>立刻</b>把 Emby 计划任务里「每日维护」的触发器改到这个整点，
+                    不用再去计划任务页面手动改时间。上面那个开关关着时，定了时间也不会执行。
+                </div>
+            </div>
+        </div>
+
+        <div class="sg-sec">
             <h3>代理服务器</h3>
+            <span class="sg-status" id="sgProxyProviderState">读取中…</span>
             <div class="sg-card">
                 <div class="sg-card-row">
-                    <label class="sg-switch"><input type="checkbox" id="OutboundProxyEnabled" /><span>启用代理服务器</span></label>
+                    <label class="sg-switch"><input type="checkbox" id="OutboundProxyEnabled" /><span>启用局域网代理服务器</span></label>
                 </div>
                 <div class="sg-card-row">
                     <input type="text" id="OutboundProxyUrl" placeholder="http://192.168.0.111:20171" />
@@ -424,13 +922,10 @@
                     <button type="button" class="sg-btn sg-btn-ghost" id="sgProxyTestDirect">直连对照</button>
                 </div>
                 <div class="sg-hint" id="sgProxyResult">
-                    点「应用」一件事做完：把输入框里的地址写进插件配置 → 立刻接管 Emby 内置抓取器 → 请求一次
+                    点「应用」一件事做完：把输入框里的地址写进插件配置 → 立刻接管 Emby 内置元数据获取器 → 请求一次
                     <code>api.themoviedb.org/3/configuration</code> 验证通不通，结果和耗时直接显示在下面。
                     地址漏写 <code>http://</code> 会自动补上；只支持 HTTP 代理，填 socks5 会明确提示。
                     「直连对照」是不经代理再试一次，用来确认代理是不是真的必要（国内直连 TMDB 基本不通，看到不可用是正常的）。
-                </div>
-                <div class="sg-card-row">
-                    <span class="sg-status" id="sgProxyProviderState">读取中…</span>
                 </div>
             </div>
 
@@ -448,7 +943,7 @@
                             参考值 <b>白名单</b>。只让 TMDB / 字幕站 / OMDb / Fanart / 豆瓣这些「墙内直连不通」的域名借道，
                             网盘直链、图床直连照旧走本地网络——比全局更快，也不会把网盘流量绕一圈。
                             自建反代（把 api.themoviedb.org 换成自己的域名）时，记得把那个域名也加进名单。<br />
-                            Emby 内置的 TheMovieDb / OpenSubtitles / OMDb 抓取器会沿用同一套规则（保存配置时自动接管，无需手动应用）。
+                            Emby 内置的 TheMovieDb / OpenSubtitles / OMDb 元数据获取器会沿用同一套规则（保存配置时自动接管，无需手动应用）。
                         </div>
                     </div>
                     <div class="sg-field">
@@ -463,6 +958,8 @@
             </details>
         </div>
 
+        <button type="button" class="sg-btn sg-save" data-save>保存插件配置</button>
+
         <div class="sg-sec">
             <h3>版本信息</h3>
             <div class="sg-ver" id="sgVersionBox">
@@ -474,18 +971,21 @@
             </div>
             <div class="sg-toolbar">
                 <button type="button" class="sg-btn secondary" id="sgVerCheck">检测更新</button>
+                <button type="button" class="sg-btn secondary" id="sgDiag">导出诊断信息</button>
             </div>
             <div class="sg-hint" id="sgVerResult">
                 点「检测更新」会请求一次 GitHub（只读，不会自动下载或替换 dll）。仓库只打了 tag、没发 Release，
-                插件会自动退回 tags 列表取最新一个。
+                插件会自动退回 tags 列表取最新一个。<br />
+                「导出诊断信息」会把版本、配置摘要、状态库统计、按域名的闸门计数、各任务上次结果汇总成一个 JSON 文件，
+                API Key 只保留前 4 位，出问题时可整份发出来排查，不涉及你的密钥。
             </div>
         </div>
 
-        <button type="button" class="sg-btn sg-save" data-save>保存插件配置</button>
     </div>
 
     <!-- ══════════ 2. 媒体信息探测 ══════════ -->
     <div class="sg-panel" id="sgPanel-probe">
+
 
         <div class="sg-lead">
             探测会直接读网盘文件头，是整套流程里最容易触发网盘风控的动作。
@@ -581,11 +1081,21 @@
             <h3>媒体信息旁车（mediainfo sidecar）</h3>
             <div class="sg-field">
                 <label class="sg-switch"><input type="checkbox" id="EnableMediaInfoCache" /><span>启用媒体信息旁车</span></label>
-                <div class="sg-hint">把已探测到的码流写成 <code>同名-mediainfo.xml</code>；库重建/换机后直接回填，不再请求网盘。</div>
+                <div class="sg-hint">
+                    <b>默认关闭。</b>打开后：探测拿到的码流（时长、编码、分辨率、音轨）会额外写一份
+                    <code>同名-mediainfo.xml</code>，放在 strm 同一个目录里。<br />
+                    <b>好处</b>：换机器、重建库的时候直接读这份 xml 回填，一条请求都不用发，网盘零压力。<br />
+                    <b>代价</b>：媒体库目录里会多出一批小文件，网盘侧必须可写、同步盘要能接受文件数变多。<br />
+                    码流大面积缺失、又担心探测把额度烧光的库，建议打开。
+                </div>
             </div>
             <div class="sg-field">
                 <label class="sg-switch"><input type="checkbox" id="MediaInfoRestoreBeforeProbe" /><span>探测前先回填旁车</span></label>
-                <div class="sg-hint">有旁车就直接写回 Emby（零网络请求），没有才去远端探测——大量 strm 库最省额度的一条路径。</div>
+                <div class="sg-hint">
+                    依赖上一项，上一项关着时这项不起作用。打开后：探测任务开工前先扫一遍旁车，
+                    有的就直接写回 Emby（<b>零网络请求</b>），只有找不到旁车的条目才真的去请求网盘。<br />
+                    大量 strm 库最省额度的一条路径，建议和上一项一起开。
+                </div>
             </div>
             <div class="sg-field">
                 <label class="sg-label" for="MediaInfoCachePerRun">单次任务上限</label>
@@ -595,10 +1105,12 @@
         </div>
 
         <button type="button" class="sg-btn sg-save" data-save>保存插件配置</button>
+
     </div>
 
     <!-- ══════════ 3. 刮削源管理 ══════════ -->
     <div class="sg-panel" id="sgPanel-scrape">
+
 
         <div class="sg-lead">
             刮削源各有各的配额和脾气：TMDB 宽松但图片走另一个 CDN，豆瓣会 403，OMDb 每天 1000 次，
@@ -623,49 +1135,44 @@
                 <label class="sg-label" for="ScrapePerMinute">每分钟处理几个条目（节奏闸门）</label>
                 <input type="number" class="sg-num" id="ScrapePerMinute" min="1" />
                 <div class="sg-hint">
-                    <b>管的是：插件自己的刮削任务每分钟最多起几条</b>——电影和剧集共用这一个闸门。<br />
-                    <b>不管</b> TMDB 配额（限流很宽松，正常刮根本碰不到），也<b>不管</b> Emby 自己入库。<br />
-                    真正卡住的是<b>网盘</b>：每条要往网盘目录落 poster/fanart，太密容易触发网盘风控和 429。<br />
-                    <b>网盘库推荐 15</b>（默认）；本地盘库可以 30~40。这一项改大只影响「快慢」，不改变刮多少条。
+                    <b>管的是：每分钟最多起几个刮削任务</b>，电影和剧集共用这一个闸门。卡住的是网盘（每条要落 poster/fanart），不是 TMDB。<br />
+                    推荐 15；本地盘 30~40。改大只影响快慢，不改变刮多少条。
                 </div>
             </div>
             <div class="sg-field">
                 <label class="sg-label" for="ScrapeConcurrency">同时跑几条（并发）</label>
                 <input type="number" class="sg-num" id="ScrapeConcurrency" min="1" max="12" />
                 <div class="sg-hint">
-                    <b>管的是：一次同时处理几个条目</b>。以前是串行 + 每条硬等配额，实测 20 秒/条，全库 470 条要两个多小时。<br />
-                    <b>网盘库推荐 4</b>：单条约 2~4 秒，整库回填能压到十几分钟；总量仍由上面那个「每分钟」闸门压住，不会把 TMDB 打出 429。<br />
-                    本地盘可以 6~8；如果日志里开始出现大量 429 / 5xx（网盘限速），把它降到 2。
+                    <b>管的是：同时处理几个条目</b>。推荐 4（单条约 2~4 秒，整库回填约十几分钟）；本地盘 6~8。<br />
+                    总量仍由上面那个「每分钟」闸门压住。日志出现大量 429 / 5xx 就降到 2。
                 </div>
             </div>
             <div class="sg-field">
                 <label class="sg-switch"><input type="checkbox" id="DoubanOnlyWhenMissing" /><span>豆瓣只在缺中文简介 / 缺海报时查</span></label>
                 <div class="sg-hint">
-                    <b>参考值：开启。</b>TMDB 已经给了中文简介和海报的条目就跳过豆瓣，省掉一次搜索 + 一次详情（约 1.5 秒和一个豆瓣配额）。<br />
-                    想让每条都带豆瓣评分就关掉——代价是每轮慢一倍以上，且更容易撞豆瓣 403。
+                    <b>参考值：开启。</b>TMDB 已有中文简介和海报就跳过豆瓣，省一次搜索 + 一次详情。<br />
+                    关掉则每条都查豆瓣，代价是每轮慢一倍以上、更容易撞 403。
                 </div>
             </div>
             <div class="sg-field">
                 <label class="sg-label" for="ScrapeMaxPerRun">每轮最多刮多少条（电影 / 散条目）</label>
                 <input type="number" class="sg-num" id="ScrapeMaxPerRun" min="0" />
                 <div class="sg-hint">
-                    <b>管的是：一轮任务里最多处理多少条电影</b>，不涉及剧集（剧集有单独一项，见下）。<br />
-                    <b>推荐 200</b>：按每分钟 15 条算约 13 分钟一轮，跑完自动等下一轮。0 或留空按 200。<br />
-                    曾经把它临时调到 800 是为了首次全库回填（约 55 分钟一轮），回填完就该调回来，否则单轮太长、中途出错要重跑很久。
-                    另有 2 小时硬超时保护，两者取小。
+                    <b>管的是：一轮最多处理多少条电影</b>（剧集另有单独一项）。推荐 200，按每分钟 15 条约 13 分钟一轮。<br />
+                    0 或留空按 200；另有 2 小时硬超时，两者取小。首次全库回填可临时调大，回填完记得调回。
                 </div>
             </div>
             <div class="sg-field sg-wide">
                 <label class="sg-switch"><input type="checkbox" id="ScrapeSkipLocalNfo" /><span>本地已有元数据就跳过：旁边已有同名 .nfo（或 movie.nfo）就认为刮过了，不再去 TMDB 要数据</span></label>
                 <div class="sg-hint">
-                    参考值：开启（默认）。这一项同时解决「换媒体库目录 / 搬文件夹后状态记录对不上、整库重刮」的问题；
-                    想强制重刮个别条目，把这里关掉，或清掉那个目录里的 .nfo 再跑。
+                    参考值：开启（默认）。旁边已有同名 .nfo 就当作刮过，不再请求 TMDB；<br />
+                    也顺带解决「换目录 / 搬文件夹后状态对不上、整库重刮」。要强制重刮个别条目就关掉，或删掉那个目录里的 .nfo。
                 </div>
             </div>
         </div>
 
         <div class="sg-sec">
-            <h3>剧集刮削（Series）</h3>
+            <h3>剧集刮削（电视剧）</h3>
             <div class="sg-field">
                 <label class="sg-label" for="ScrapeSeriesPerRun">每轮最多刮多少部剧集</label>
                 <input type="number" class="sg-num" id="ScrapeSeriesPerRun" min="0" />
@@ -692,6 +1199,7 @@
                 <div class="sg-checks" id="sgScopePick">
                     <label><input type="checkbox" class="sg-sscope" value="noImage" /><span>无图</span></label>
                     <label><input type="checkbox" class="sg-sscope" value="noThumb" /><span>无缩略图</span></label>
+                    <label><input type="checkbox" class="sg-sscope" value="noArt" /><span>无艺术图</span></label>
                     <label><input type="checkbox" class="sg-sscope" value="noOverview" /><span>无简介</span></label>
                     <label><input type="checkbox" class="sg-sscope" value="noZhOverview" /><span>无中文简介</span></label>
                     <label><input type="checkbox" class="sg-sscope" value="defaultEpisodeTitle" /><span>默认集标题</span></label>
@@ -699,7 +1207,7 @@
                 <input type="hidden" id="ScrapeSeriesScopes" />
                 <div class="sg-hint">
                     这里是<b>唯一</b>的准入条件，不再有隐藏的「默认只刮没海报」。勾几项就是几项，多项之间是「或」：<br />
-                    <b>无图</b>＝一张图都没有；<b>无缩略图</b>＝只有海报没有缩略图；<b>无简介</b>＝剧情为空；
+                    <b>无图</b>＝一张图都没有；<b>无缩略图</b>＝只有海报没有缩略图；<b>无艺术图</b>＝缺背景图 fanart / backdrop（刮削会去 TMDB 补一张）；<b>无简介</b>＝剧情为空；
                     <b>无中文简介</b>＝有简介但没有中文（这两个用来修「英文简介霸占」的老库）；
                     <b>默认集标题</b>＝集名还是 Episode 1 / 第1集 这种，说明没刮过剧集信息。
                     <br />提醒：勾得越多，一轮要处理的越多，配合上面的「每轮上限」用；一部都不勾时任务日志会明确写「本轮不刮剧集」。
@@ -711,7 +1219,7 @@
                     <label><input type="checkbox" class="sg-lang" value="zh-CN" /><span>简体中文 zh-CN</span></label>
                     <label><input type="checkbox" class="sg-lang" value="zh-TW" /><span>繁体中文（台湾）zh-TW</span></label>
                     <label><input type="checkbox" class="sg-lang" value="zh-HK" /><span>繁体中文（香港）zh-HK</span></label>
-                    <label><input type="checkbox" class="sg-lang" value="en-US" /><span>English en-US</span></label>
+                    <label><input type="checkbox" class="sg-lang" value="en-US" /><span>英语 en-US</span></label>
                     <label><input type="checkbox" class="sg-lang" value="ja-JP" /><span>日本語 ja-JP</span></label>
                 </div>
                 <input type="hidden" id="ScrapeLanguages" />
@@ -801,14 +1309,14 @@
                     <option value="zh-CN">简体中文 zh-CN</option>
                     <option value="zh-TW">繁体中文（台湾）zh-TW</option>
                     <option value="zh-HK">繁体中文（香港）zh-HK</option>
-                    <option value="en-US">English en-US</option>
-                    <option value="ja-JP">日本語 ja-JP</option>
-                    <option value="ko-KR">한국어 ko-KR</option>
-                    <option value="fr-FR">Français fr-FR</option>
-                    <option value="de-DE">Deutsch de-DE</option>
-                    <option value="es-ES">Español es-ES</option>
-                    <option value="ru-RU">Русский ru-RU</option>
-                    <option value="pt-BR">Português pt-BR</option>
+                    <option value="en-US">英语 en-US</option>
+                    <option value="ja-JP">日语 ja-JP</option>
+                    <option value="ko-KR">韩语 ko-KR</option>
+                    <option value="fr-FR">法语 fr-FR</option>
+                    <option value="de-DE">德语 de-DE</option>
+                    <option value="es-ES">西班牙语 es-ES</option>
+                    <option value="ru-RU">俄语 ru-RU</option>
+                    <option value="pt-BR">葡萄牙语 pt-BR</option>
                 </select>
                 <div class="sg-hint">参考值 zh-CN。想要港台译名用 zh-TW / zh-HK。</div>
             </div>
@@ -818,14 +1326,14 @@
                     <option value="zh-CN">简体中文 zh-CN</option>
                     <option value="zh-TW">繁体中文（台湾）zh-TW</option>
                     <option value="zh-HK">繁体中文（香港）zh-HK</option>
-                    <option value="en-US">English en-US</option>
-                    <option value="ja-JP">日本語 ja-JP</option>
-                    <option value="ko-KR">한국어 ko-KR</option>
-                    <option value="fr-FR">Français fr-FR</option>
-                    <option value="de-DE">Deutsch de-DE</option>
-                    <option value="es-ES">Español es-ES</option>
-                    <option value="ru-RU">Русский ru-RU</option>
-                    <option value="pt-BR">Português pt-BR</option>
+                    <option value="en-US">英语 en-US</option>
+                    <option value="ja-JP">日语 ja-JP</option>
+                    <option value="ko-KR">韩语 ko-KR</option>
+                    <option value="fr-FR">法语 fr-FR</option>
+                    <option value="de-DE">德语 de-DE</option>
+                    <option value="es-ES">西班牙语 es-ES</option>
+                    <option value="ru-RU">俄语 ru-RU</option>
+                    <option value="pt-BR">葡萄牙语 pt-BR</option>
                 </select>
                 <div class="sg-hint">参考值 en-US。主语言没简介时用这条兜底，避免条目空着。</div>
             </div>
@@ -858,15 +1366,15 @@
         </div>
 
         <div class="sg-sec">
-            <h3>抓取器顺序（Emby 库级 MetadataFetchers）</h3>
+            <h3>元数据获取器顺序（Emby 库级 MetadataFetchers）</h3>
             <div class="sg-hint">
-                拖动就是调整 Emby 自己的抓取器优先级，写回时会同时改 <code>MetadataFetchers</code> 与 <code>MetadataFetcherOrder</code>。
+                拖动就是调整 Emby 自己的元数据获取器优先级，写回时会同时改 <code>MetadataFetchers</code> 与 <code>MetadataFetcherOrder</code>。
                 作用对象是媒体库范围内的同类库。<br />
-                <b>0.1.29 起这里列的是「这台 Emby 上所有抓取器」，不只是已启用的</b>——所以新装的插件（比如豆瓣 Douban）点「重新读取」就能看到。
+                <b>0.1.29 起这里列的是「这台 Emby 上所有元数据获取器」，不只是已启用的</b>——所以新装的插件（比如豆瓣 Douban）点「重新读取」就能看到。
                 勾上=启用并参与排序，取消勾选=从库里禁用。
             </div>
             <div class="sg-field sg-wide">
-                <label class="sg-label">电影抓取器（movies 库）</label>
+                <label class="sg-label">电影元数据获取器（movies 库）</label>
                 <div class="sg-fetch" id="sgFetchMovie"><div class="sg-fetch-empty">读取中…</div></div>
                 <div class="sg-toolbar" style="margin-top:10px">
                     <button type="button" class="sg-btn secondary" id="sgFetchMovieSave">保存电影顺序</button>
@@ -875,7 +1383,7 @@
                 <div class="sg-hint" id="sgFetchMovieHint"></div>
             </div>
             <div class="sg-field sg-wide">
-                <label class="sg-label">剧集抓取器（tvshows 库）</label>
+                <label class="sg-label">剧集元数据获取器（tvshows 库）</label>
                 <div class="sg-fetch" id="sgFetchTv"><div class="sg-fetch-empty">读取中…</div></div>
                 <div class="sg-toolbar" style="margin-top:10px">
                     <button type="button" class="sg-btn secondary" id="sgFetchTvSave">保存剧集顺序</button>
@@ -912,7 +1420,7 @@
             </div>
             <div class="sg-field sg-wide">
                 <details class="sg-fold sg-pool">
-                    <summary>访问身份池（多 UA / 多 Cookie 轮询）<span class="sg-fold-caret">▾</span></summary>
+                    <summary>访问身份池（多 UA 浏览器标识 / 多 Cookie 轮询）<span class="sg-fold-caret">▾</span></summary>
                     <div class="sg-fold-body">
                         <label class="sg-switch"><input type="checkbox" id="DoubanIdentityPoolEnabled" /><span>启用身份池轮询</span></label>
                         <div class="sg-hint">
@@ -1020,7 +1528,7 @@
                 <b>推荐做法：用 Emby 官方的 OpenSubtitles 插件。</b>
                 后台「设置 → 插件 → 目录」搜 <b>OpenSubtitles</b> → 安装 → 打开插件设置，填 OpenSubtitles 的账号密码登录，完事。
                 之后 Emby 自己就会按库里的字幕语言去搜、去下，不用在这一页填任何 key。
-                本插件的「代理服务器」已经把内置的 OpenSubtitles 抓取器一起覆盖（跟 TheMovieDb 一样），
+                本插件的「代理服务器」已经把内置的 OpenSubtitles 元数据获取器一起覆盖（跟 TheMovieDb 一样），
                 所以装完是能连通的，不需要额外配代理。
                 <br />
                 下面这块是<b>可选</b>的：只有当你不想用官方插件、想让「插件任务」自己去下字幕时才需要填。
@@ -1123,10 +1631,12 @@
         </div>
 
         <button type="button" class="sg-btn sg-save" data-save>保存插件配置</button>
+
     </div>
 
     <!-- ══════════ 4. 媒体库设置 ══════════ -->
     <div class="sg-panel" id="sgPanel-library">
+
 
         <div class="sg-lead">
             这一页是所有媒体库的当前状态与批量改写入口。<b>勾选 = 媒体库范围</b>，与首页那份是同一份数据，
@@ -1181,7 +1691,7 @@
                 <select id="sgLibTmdb" class="sg-tri">
                     <option value="">不改</option><option value="true">抓（放首位）</option><option value="false">移除</option>
                 </select>
-                <div class="sg-hint">把 <code>TheMovieDb</code> 放到 Movie/Series 的抓取器首位。若用插件自己刮削写 NFO，建议不要开，避免 Emby 再刮一遍。</div>
+                <div class="sg-hint">把 <code>TheMovieDb</code> 放到 Movie/Series 的元数据获取器首位。若用插件自己刮削写 NFO，建议不要开，避免 Emby 再刮一遍。</div>
             </div>
 
             <div class="sg-field">
@@ -1200,7 +1710,8 @@
                 <div class="sg-hint">让 Emby 把刮削结果写回媒体目录（.nfo/图片）。插件已经会写 NFO 时可以关掉。</div>
             </div>
 
-            <div class="sg-field sg-wide">
+            <div class="sg-pair">
+            <div class="sg-field">
                 <label class="sg-label" for="sgSubPickerBtn">字幕下载语言（多选下拉）</label>
                 <div class="sg-ms" id="sgSubPicker">
                     <button type="button" class="sg-ms-btn" id="sgSubPickerBtn" data-ms-toggle="sgSubPicker" aria-expanded="false">
@@ -1232,17 +1743,16 @@
                 </select>
                 <div class="sg-hint">库级首选元数据语言，决定 Emby 自己抓 TMDb 时用哪种语言。</div>
             </div>
-
-            <button type="button" class="sg-btn" id="sgLibApply">一键写入勾选库（只改选了值的项）</button>
-            <div class="sg-hint">
-                这个按钮和底部「保存插件配置」<b>不是一回事</b>：这里是把上面选的所有项（TMDb 抓取器、实时监控、
-                多版本合并、保存本地元数据、字幕语言、元数据语言）真正写进 Emby 的库配置，立即生效、不用重启；
-                底部那个只是把插件自己的设置存盘。只读库会自动跳过。
             </div>
-            <div id="sgLibResult" class="sg-status"></div>
+
+            <button type="button" class="sg-btn" id="sgLibApply">一键写入勾选库</button>
+            <div class="sg-hint">
+                这里只写 <b>Emby 的库配置</b>（TMDb 元数据获取器、实时监控、多版本合并、保存本地元数据、字幕语言、元数据语言），
+                立即生效、不用重启。本页没有插件级设置，所以页底不再放「保存插件配置」；只读库会自动跳过。
+            </div>
             <div class="sg-tblwrap">
                 <table class="sg-table">
-                    <thead><tr><th>库名</th><th>结果</th></tr></thead>
+                    <thead><tr><th>库名</th><th class="sg-res-th">写入结果</th></tr></thead>
                     <tbody id="sgApplyRows"><tr><td colspan="2">还没有执行过批量更新</td></tr></tbody>
                 </table>
             </div>
@@ -1255,13 +1765,13 @@
                 选库（可多选）→ 查断档 → 在结果里勾要补的剧（默认全选）→ 补充元数据。口径是<b>已入库的季集号</b>：
                 1…最大集号之间缺哪几集，只看断档，不联网、也不猜 TMDB 总集数（网盘 strm 断档通常就是网盘那边少文件）。
             </div>
-            <div class="sg-field sg-wide">
+            <div class="sg-field sg-wide sg-missbox">
                 <label class="sg-label">参与查询的媒体库（可多选；默认不带 = 用首页媒体库范围）</label>
                 <div class="sg-checks" id="sgMissingLibs"><span class="sg-hint">读取中…</span></div>
             </div>
             <div class="sg-toolbar">
                 <button type="button" class="sg-btn" id="sgMissingRun">查询缺少的集</button>
-                <button type="button" class="sg-btn secondary" id="sgMissingFill">补充元数据（重刮这些剧）</button>
+                <button type="button" class="sg-btn" id="sgMissingFill">补充元数据（重刮这些剧）</button>
             </div>
             <div id="sgMissingResult" class="sg-status"></div>
             <div class="sg-tblwrap">
@@ -1271,12 +1781,11 @@
                 </table>
             </div>
         </div>
-
-        <button type="button" class="sg-btn sg-save" data-save>保存插件配置</button>
     </div>
 
-    <!-- ══════════ 5. 服务端体检 ══════════ -->
+    <!-- ══════════ 5. 服务端优化 ══════════ -->
     <div class="sg-panel" id="sgPanel-health">
+
 
         <div class="sg-lead">
             服务端侧：Emby 参数体检、各域名请求计数、以及一组「立即执行」按钮。日常不用碰，出问题时再看。
@@ -1297,18 +1806,26 @@
             <h3>参数体检</h3>
             <div class="sg-tblwrap">
                 <table class="sg-table">
-                    <thead><tr><th>参数</th><th>当前</th><th>建议</th><th>可自动应用</th><th>理由</th></tr></thead>
-                    <tbody id="sgHealthRows"><tr><td colspan="5">点上方「重新读取」</td></tr></tbody>
+                    <thead><tr><th>参数</th><th>当前</th><th>建议</th><th class="sg-mode-th">生效方式</th><th>理由</th></tr></thead>
+                    <tbody id="sgHealthRows"><tr><td colspan="5">读取中…（参数体检只读，改不了；按「生效方式」决定怎么落地）</td></tr></tbody>
                 </table>
             </div>
             <div id="sgHealthWarn" class="sg-status" style="color:#e0a37b"></div>
-            <div class="sg-toolbar">
-                <button type="button" class="sg-btn secondary" id="sgApplyBtn">应用安全项</button>
-                <button type="button" class="sg-btn secondary" id="sgVacuumBtn">下次启动整理数据库</button>
-            </div>
-            <div class="sg-hint">
-                「应用安全项」只改不会中断播放的参数（连接数上限、DB 缓存、扫描延迟等），写完立即 SaveConfiguration；
-                不直接编辑 system.xml——Emby 运行时改文件会在关机时被内存配置覆盖。
+            <div class="sg-toolbar sg-actions">
+                <div class="sg-action">
+                    <button type="button" class="sg-btn secondary" id="sgApplyBtn">立即执行</button>
+                    <div class="sg-hint">
+                        把上面标「立即」的几项一次写好并马上生效（连接数上限、DB 缓存、库监视去抖等），不影响正在播放。
+                        走 Emby 自己的配置接口，不直接编辑 system.xml —— 运行时改文件会在关机时被内存配置覆盖。
+                    </div>
+                </div>
+                <div class="sg-action">
+                    <button type="button" class="sg-btn secondary" id="sgVacuumBtn">重启服务端生效</button>
+                    <div class="sg-hint">
+                        只把 VACUUM / ANALYZE / REINDEX 排进「下次启动」，重启 Emby 后自动整理一遍再回 false。
+                        库越大越值得跑，碎片多时体积能缩 10%~30%。
+                    </div>
+                </div>
             </div>
         </div>
 
@@ -1339,12 +1856,11 @@
             <div class="sg-hint">这些都是手动触发一次，跑完会在 Emby 的「计划任务」里留记录；日常交给定时任务即可。
                 「只重试失败条目」在「刮削源管理」页顶部。</div>
         </div>
-
-        <button type="button" class="sg-btn sg-save" data-save>保存插件配置</button>
     </div>
 
     <!-- ══════════ 6. 实验性功能 ══════════ -->
     <div class="sg-panel" id="sgPanel-lab">
+
 
         <div class="sg-lead">
             这一页的选项会改动播放源、删除条目或重命名文件，默认全部关闭。先在测试库验证，再考虑用到主库。
@@ -1357,7 +1873,7 @@
                 文件名一个都不动——小雅 / CD2 按路径或哈希同步的库必须用这种方式，改名会被当成新文件重新下载。
             </div>
             <div class="sg-field">
-                <label class="sg-label" for="sgMvMovies">电影库（movies）</label>
+                <label class="sg-label" for="sgMvMovies">电影库</label>
                 <select id="sgMvMovies">
                     <option value="">不改</option>
                     <option value="true">合并（开 EnableMultiVersionByMetadata）</option>
@@ -1366,7 +1882,7 @@
                 <div class="sg-hint">同一部电影的 1080p / 4K / 不同压制版本会合成一个条目，客户端里点「版本」切换。</div>
             </div>
             <div class="sg-field">
-                <label class="sg-label" for="sgMvTv">剧集库（tvshows）</label>
+                <label class="sg-label" for="sgMvTv">剧集库</label>
                 <select id="sgMvTv">
                     <option value="">不改</option>
                     <option value="true">合并（开 EnableMultiVersionByMetadata）</option>
@@ -1375,7 +1891,7 @@
                 <div class="sg-hint">同一集的多版本同样按 tmdbid 归并；不同集不会互相合并。</div>
             </div>
             <div class="sg-toolbar">
-                <button type="button" class="sg-btn secondary" id="sgMvApply">应用到媒体库范围内的库</button>
+                <button type="button" class="sg-btn" id="sgMvApply">应用到媒体库范围内的库</button>
             </div>
             <div id="sgMvResult" class="sg-status"></div>
         </div>
@@ -1396,7 +1912,6 @@
                 <div class="sg-hint">默认只补空着的排序名。打开后连你手工调过的顺序也会被覆盖，建议先预览。</div>
             </div>
             <div class="sg-toolbar">
-                <button type="button" class="sg-btn secondary" id="sgPinyinPreview">预览要改哪些（不写库）</button>
                 <button type="button" class="sg-btn" id="sgPinyinApply">应用到媒体库范围内的电影 / 剧集</button>
             </div>
             <div id="sgPinyinResult" class="sg-status"></div>
@@ -1405,7 +1920,7 @@
         <div class="sg-sec">
             <h3>播放与入库（高风险）</h3>
             <div class="sg-field">
-                <label class="sg-switch"><input type="checkbox" id="EnableSourceOverride" /><span>播放源接管（beta）</span></label>
+                <label class="sg-switch"><input type="checkbox" id="EnableSourceOverride" /><span>播放源接管（测试版）</span></label>
                 <div class="sg-hint">默认关闭。开启后播放时重新解析 strm 里的地址；请先在小库验证不会出现重复播放源。</div>
             </div>
             <div class="sg-field">
@@ -1421,6 +1936,8 @@
                 <div class="sg-hint">默认关。打开后同步工具删文件会同步删条目；小雅这类每天变动的库建议开，避免条目越攒越多。<b>误删不可恢复，先备份 library.db。</b></div>
             </div>
         </div>
+
+        <button type="button" class="sg-btn sg-save" data-save>应用</button>
 
         <div class="sg-sec">
             <h3>多版本合并任务（高级）</h3>
@@ -1458,3 +1975,4 @@
 </div>
 </div>
 </div>
+

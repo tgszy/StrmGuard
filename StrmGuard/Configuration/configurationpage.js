@@ -1,6 +1,6 @@
 // STRM Guard 配置页控制器（Emby 4.9 / 4.10 通用写法）
 // 6 个页签：home（StrmGuard）/ probe（媒体信息探测）/ scrape（刮削源管理）/
-//          library（媒体库设置）/ health（服务端体检）/ lab（实验性功能）
+//          library（媒体库设置）/ health（服务端优化）/ lab（实验性功能）
 // 关键点：
 //   1) 不要自己 require baseView。Emby 的 viewmanager 有个 addMethodsToPluginControllerFactory()，
 //      当控制器原型上缺少 onResume / onPause 时，它会自动用 baseview 把工厂包一层，
@@ -47,6 +47,24 @@ define([], function () {
         var alive = $id('sgAlive');
         if (alive) { alive.textContent = '脚本已执行（STRM Guard 页面就绪）'; }
 
+        // ────────────────────────────────────────────────────────────────
+        // 0.1.31：统一 HTML 清洗。
+        // 页面里 32 处 innerHTML 拼接的数据源包含「strm 文件名 / 网盘目录名 / 服务端返回的
+        // message 与 LastError」——这些内容可以被分享链接的提供方控制，直接拼进 innerHTML
+        // 就是存储型 XSS（管理员一开页面脚本就在同源下执行）。这里在赋值前统一过一遍：
+        //   去掉 script/iframe/object/embed/style/link/meta/base/form/svg/math
+        //   去掉所有 on* 事件属性与 javascript: 伪协议
+        // ────────────────────────────────────────────────────────────────
+        function sgClean(v) {
+            if (typeof v !== 'string' || v.length === 0) { return v; }
+            return v
+                .replace(/<\s*(script|iframe|object|embed|link|style|meta|base|form|svg|math)\b[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+                .replace(/<\s*(script|iframe|object|embed|link|style|meta|base|form|svg|math)\b[^>]*\/?>/gi, '')
+                .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+                .replace(/\sstyle\s*=\s*("[^"]*(expression|javascript)\s*:[^"]*"|'[^']*(expression|javascript)\s*:[^']*')/gi, '')
+                .replace(/(href|src|xlink:href)\s*=\s*("\s*javascript:[^"]*"|'\s*javascript:[^']*'|javascript:[^\s>]*)/gi, '$1="#"');
+        }
+
         var pluginId = '9f2c1d5a-6b34-4c8e-9a11-7d3f0c2b6a41';
         var boolFields = ['EnableInventory', 'EnableProbe', 'EnableScrape', 'EnableSubtitle', 'EnableSourceOverride',
             'ReportFileSystemChanged', 'QueueFullLibraryScan', 'DeleteMissingItems', 'ValidateStrmTargets',
@@ -59,14 +77,87 @@ define([], function () {
             'TmdbKeyPoolEnabled', 'OpenSubtitlesKeyPoolEnabled', 'FanartKeyPoolEnabled', 'OmdbKeyPoolEnabled',
             'DoubanIdentityPoolEnabled', 'DoubanOnlyWhenMissing',
             'EnablePinyinSort', 'PinyinSortOverwrite'];
+        // 每个数字框的合法区间，与服务端 PluginConfiguration.Sanitize() 的夹值一一对应。
+        // 好处：越界值在输入框失焦时就被纠回来，不会等到保存后才发现「填了 999 实际生效 600」。
+        var fieldRanges = {
+            InventoryBatchSize: [10, 5000],
+            InventoryBatchDelayMs: [0, 60000],
+            PerHostRequestsPerMinute: [1, 600],
+            StrictHostRequestsPerMinute: [1, 120],
+            PerHostConcurrency: [1, 8],
+            RequestTimeoutMs: [1000, 300000],
+            BreakerFailureThreshold: [1, 100],
+            BreakerCooldownSeconds: [10, 86400],
+            QuietHoursStartHour: [0, 23],
+            QuietHoursEndHour: [0, 23],
+            ProbePerMinute: [1, 120],
+            ProbeMaxPerRun: [1, 20000],
+            ProbeTimeoutSeconds: [5, 600],
+            ProbeRetryHours: [0, 720],
+            ScrapePerMinute: [1, 600],
+            ScrapeConcurrency: [1, 8],
+            ScrapeMaxPerRun: [1, 20000],
+            ScrapeSeriesPerRun: [0, 5000],
+            ScrapeSeriesRetryHours: [0, 720],
+            SubtitlePerMinute: [1, 120],
+            MediaInfoCachePerRun: [1, 20000],
+            PosterFillPerRun: [1, 20000],
+            DoubanPerMinute: [1, 120],
+            MaintenanceHour: [0, 23]
+        };
+
+        function bindFieldRanges() {
+            numberFields.forEach(function (f) {
+                var input = $id(f);
+                var range = fieldRanges[f];
+                if (!input || !range) { return; }
+                input.setAttribute('min', String(range[0]));
+                input.setAttribute('max', String(range[1]));
+                var fix = function () {
+                    var n = parseInt(String(input.value || '').replace(/[^0-9-]/g, ''), 10);
+                    if (isNaN(n)) { n = range[0]; }
+                    if (n < range[0]) { n = range[0]; }
+                    if (n > range[1]) { n = range[1]; }
+                    if (String(n) !== String(input.value)) {
+                        input.value = n;
+                        input.classList.add('sg-field-fixed');
+                        setTimeout(function () { input.classList.remove('sg-field-fixed'); }, 1200);
+                    }
+                };
+                input.addEventListener('blur', fix);
+                input.addEventListener('change', fix);
+            });
+        }
+
+        // 高风险动作统一二次确认：0.1.31 之前整个页面一次 confirm 都没有，误点就直接写库
+        // 页面内二次确认：第一次点只在状态条提示，3 秒内再点同一处才真执行。
+        // 不用 window.confirm —— 移动端 WebView、iOS 内嵌页、Chrome「阻止此页面创建更多对话框」
+        // 都会把它静默吞掉，用户看到的是「点了完全没反应」，且不给任何提示。
+        var sgPending = {};
+        function sgConfirm(message, key) {
+            var k = key || message;
+            var now = new Date().getTime();
+            if (sgPending[k] && (now - sgPending[k]) < 3000) {
+                delete sgPending[k];
+                setStatus('');
+                return true;
+            }
+            sgPending[k] = now;
+            setTimeout(function () {
+                if (sgPending[k] && (new Date().getTime() - sgPending[k]) >= 3000) { delete sgPending[k]; }
+            }, 3200);
+            setStatus(message + '（3 秒内再点一次就执行）', 'warn');
+            return false;
+        }
+
         var numberFields = ['InventoryBatchSize', 'InventoryBatchDelayMs', 'PerHostRequestsPerMinute',
             'StrictHostRequestsPerMinute', 'PerHostConcurrency', 'RequestTimeoutMs', 'BreakerFailureThreshold',
             'BreakerCooldownSeconds', 'QuietHoursStartHour', 'QuietHoursEndHour', 'ProbePerMinute',
             'ProbeMaxPerRun', 'ProbeTimeoutSeconds', 'ProbeRetryHours', 'ScrapePerMinute', 'ScrapeConcurrency', 'ScrapeMaxPerRun', 'ScrapeSeriesPerRun', 'ScrapeSeriesRetryHours', 'EpisodeGroupType', 'SubtitlePerMinute', 'MediaInfoCachePerRun', 'PosterFillPerRun',
-            'DoubanPerMinute'];
+            'DoubanPerMinute', 'MaintenanceHour'];
         var textFields = ['StrmRoots', 'ExcludeFolders', 'StrictHosts', 'TmdbApiKey', 'TmdbLanguage',
             'TmdbFallbackLanguage', 'PosterSize', 'BackdropSize', 'OpenSubtitlesApiKey',
-            'OpenSubtitlesUsername', 'OpenSubtitlesPassword', 'SubtitleLanguages',
+            'SubtitleLanguages',
             'OmdbApiKey', 'FanartApiKey', 'TmdbApiBase', 'TmdbImageBase', 'OutboundProxyUrl', 'OutboundProxyMode', 'OutboundProxyHosts', 'MultiVersionMode', 'ProbeToolPath',
             'TmdbApiKeys', 'OpenSubtitlesApiKeys', 'FanartApiKeys', 'OmdbApiKeys',
             'ScrapeSeriesScopes', 'ScrapeLanguages', 'DoubanCookies', 'EpisodeGroupId'];
@@ -79,9 +170,9 @@ define([], function () {
             var box = $id('sgLangOrder');
             if (hidden) { hidden.value = langOrder.join(','); }
             if (box) {
-                box.innerHTML = langOrder.length
+                box.innerHTML = sgClean(langOrder.length
                     ? '已选顺序：<b>' + langOrder.join(' › ') + '</b>（第一项为主语言，其余按顺序兜底）'
-                    : '还没选语言，默认按 zh-CN › zh-TW › en-US 走';
+                    : '还没选语言，默认按 zh-CN › zh-TW › en-US 走');
             }
         }
 
@@ -138,9 +229,12 @@ define([], function () {
             }
         });
 
-        function setStatus(text) {
+        function setStatus(text, tone) {
             var node = $id('sgStatus');
-            if (node) { node.textContent = text || ''; }
+            if (!node) { return; }
+            node.textContent = text || '';
+            if (tone === 'warn') { node.classList.add('sg-warn'); }
+            else { node.classList.remove('sg-warn'); }
         }
 
         function load() {
@@ -188,7 +282,7 @@ define([], function () {
                     if (!silent) { setStatus('已保存（部分改动需重启 Emby 生效）'); }
                     syncPools();
                     loadLibraries();
-                    // 代理开关/地址变了就重新覆盖一遍内置抓取器：开了打补丁，关了还原直连
+                    // 代理开关/地址变了就重新覆盖一遍内置元数据获取器：开了打补丁，关了还原直连
                     applyProviderProxy(true);
                 }, function () {
                     if (!silent) { setStatus('保存失败'); }
@@ -196,7 +290,7 @@ define([], function () {
             });
         }
 
-        // ─────────────── 服务端体检 + 运行状态 ───────────────
+        // ─────────────── 服务端优化 + 运行状态 ───────────────
 
         function refreshStatus() {
             var url = ApiClient.getUrl('StrmGuard/Status');
@@ -212,12 +306,17 @@ define([], function () {
 
                 var tbody = $id('sgHosts');
                 if (!tbody) { return; }
-                tbody.innerHTML = '';
-                (data.hosts || []).forEach(function (h) {
+                // 轮询是定时的，数据没变就别重建 DOM，否则正在看表的时候行会被反复替换（选中、滚动位置都会丢）
+                var hosts = data.hosts || [];
+                var hostKey = JSON.stringify(hosts);
+                if (tbody.getAttribute('data-key') === hostKey) { return; }
+                tbody.setAttribute('data-key', hostKey);
+                tbody.innerHTML = sgClean('');
+                hosts.forEach(function (h) {
                     var tr = document.createElement('tr');
-                    tr.innerHTML = '<td>' + h.Host + '</td><td>' + h.LimitPerMinute + '</td><td>' + h.Requests +
+                    tr.innerHTML = sgClean('<td>' + h.Host + '</td><td>' + h.LimitPerMinute + '</td><td>' + h.Requests +
                         '</td><td>' + (h.Proxied || 0) + '</td><td>' + h.Failures + '</td><td>' + h.BreakerTrips +
-                        '</td><td>' + h.CooldownRemainingSeconds + '</td><td>' + (h.LastError || '') + '</td>';
+                        '</td><td>' + h.CooldownRemainingSeconds + '</td><td>' + (h.LastError || '') + '</td>');
                     tbody.appendChild(tr);
                 });
             }, function () {
@@ -225,8 +324,16 @@ define([], function () {
             });
         }
 
-        function runTask(name) {
-            setStatus('已提交任务：' + name);
+        function runTask(name, label) {
+            // label 是按钮上给人看的字（「补缺失海报」），name 是接口用的内部名（poster）。
+            // 确认提示里不能直接拼 name，否则用户看到「将立即开始 poster」，不知道是什么。
+            var shown = label || name;
+            // 这里的提示由 sgConfirm 自己写进状态条，不要再覆盖成「已取消」，
+            // 否则用户只看到「已取消」，看不到「3 秒内再点一次就执行」。
+            if (!sgConfirm('将立即开始「' + shown + '」，过程会读写媒体库和网盘文件，确定现在执行？', 'run:' + name)) {
+                return;
+            }
+            setStatus('已提交任务：' + shown);
             ApiClient.ajax({
                 type: 'POST',
                 url: ApiClient.getUrl('StrmGuard/Run'),
@@ -239,6 +346,9 @@ define([], function () {
 
         function reset(what) {
             var label = what === 'failed' ? '失败条目' : (what === 'breakers' ? '熔断器' : what);
+            if (!sgConfirm('确定重置' + label + '？' + (what === 'breakers' ? '重置后失败的域名会立刻重新放行。' : ''), 'reset:' + what)) {
+                return;
+            }
             setStatus('重置中：' + label);
             ApiClient.ajax({
                 type: 'POST',
@@ -254,6 +364,26 @@ define([], function () {
             });
         }
 
+        // 一键导出诊断：服务端只读汇总（Key 已脱敏），存成 json 直接发出去求助
+        function exportDiagnostics() {
+            setStatus('正在生成诊断…');
+            ApiClient.getJSON(ApiClient.getUrl('StrmGuard/Diagnostics')).then(function (data) {
+                var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
+                var a = document.createElement('a');
+                a.href = URL.createObjectURL(blob);
+                a.download = 'StrmGuard-diagnostic-' + new Date().toISOString().slice(0, 10) + '.json';
+                document.body.appendChild(a);
+                a.click();
+                setTimeout(function () {
+                    URL.revokeObjectURL(a.href);
+                    if (a.parentNode) { a.parentNode.removeChild(a); }
+                }, 1000);
+                setStatus('诊断已导出（Key 已脱敏，可直接分享）');
+            }, function () {
+                setStatus('诊断接口不可用，查看 Emby 日志');
+            });
+        }
+
         function loadHealth() {
             var health = $id('sgHealth');
             if (health) { health.textContent = '读取 Emby 服务端参数…'; }
@@ -266,11 +396,13 @@ define([], function () {
                 }
                 var tbody = $id('sgHealthRows');
                 if (tbody) {
-                    tbody.innerHTML = '';
+                    tbody.innerHTML = sgClean('');
                     (d.items || []).forEach(function (i) {
                         var tr = document.createElement('tr');
-                        tr.innerHTML = '<td>' + i.label + '</td><td>' + i.current + '</td><td>' + i.recommended +
-                            '</td><td>' + (i.safeToApply ? '是' : '否（需人工判断）') + '</td><td>' + (i.reason || '') + '</td>';
+                        var mode = i.applyMode || '立即';
+                        var tagCls = mode === '重启' ? 'sg-tag-reboot' : 'sg-tag-now';
+                        tr.innerHTML = sgClean('<td>' + i.label + '</td><td>' + i.current + '</td><td>' + i.recommended +
+                            '</td><td><span class="sg-tag ' + tagCls + '">' + mode + '</span></td><td>' + (i.reason || '') + '</td>');
                         tbody.appendChild(tr);
                     });
                 }
@@ -283,7 +415,7 @@ define([], function () {
 
         // 0.1.29 关键修复：Emby 4.10 的 ApiClient.ajax 在某些版本里 resolve 的不是 body，
         // 而是 jqXHR / Response（带 status:200，没有我们的字段），结果所有 POST 都读不到数据：
-        // 代理测试显示「HTTP 200 没走代理」、抓取器保存没反馈、应用到内置抓取器「没有返回信息」——
+        // 代理测试显示「HTTP 200 没走代理」、元数据获取器保存没反馈、应用到内置元数据获取器「没有返回信息」——
         // 全是这一个根因。这里改成自己发 fetch 并显式取 text 再 parse，绕开包装层。
         function parseBody(txt, code) {
             var s = (txt || '').trim();
@@ -380,9 +512,8 @@ define([], function () {
             };
         }
 
-        // ─────── 横向功能分区：切页签 / 保存 / 立即执行 ───────
-        // 之前是给每个节点挂 onclick，一旦控制器构造时 HTML 还没进 DOM（或 DOM 被重插）就全哑掉。
-        // 改成 document 级事件委托 + 每次查询都重新定位页面节点，两个时序问题一起消掉。
+        // ─────── 功能分区：切页签 / 保存 / 立即执行 ───────
+        // 页签只负责显隐面板，页内子导航（chips）已移除，不再做滚动定位。
         function switchTab(key) {
             if (!key) { return; }
             var hit = false;
@@ -390,8 +521,7 @@ define([], function () {
                 if (t.getAttribute('data-tab') === key) { hit = true; t.classList.add('active'); t.setAttribute('aria-selected', 'true'); }
                 else { t.classList.remove('active'); t.setAttribute('aria-selected', 'false'); }
             });
-            // 老版本存的页签 key（general/gate/meta/library/server）在这版已经不存在，
-            // 匹配不到就退回首页，否则会出现「一个面板都不显示」的白页。
+            // 老版本存的页签 key 在这版可能不存在，匹配不到就退回首页，否则会一个面板都不显示。
             if (!hit) { switchTab('home'); return; }
             $$('.sg-panel').forEach(function (p) {
                 if (p.id === 'sgPanel-' + key) { p.classList.add('active'); }
@@ -400,6 +530,9 @@ define([], function () {
             try { sessionStorage.setItem('sgTab', key); } catch (e) { }
         }
 
+        // ─────── 功能分区：保存 / 立即执行 ───────
+        // 之前是给每个节点挂 onclick，一旦控制器构造时 HTML 还没进 DOM（或 DOM 被重插）就全哑掉。
+        // 改成 document 级事件委托 + 每次查询都重新定位页面节点，两个时序问题一起消掉。
         function onDocClick(ev) {
             var el = ev.target;
             if (!el || !el.closest) { return; }
@@ -412,7 +545,7 @@ define([], function () {
             if (saveBtn) { ev.preventDefault(); save(); return; }
 
             var runBtn = el.closest('[data-run]');
-            if (runBtn) { ev.preventDefault(); runTask(runBtn.getAttribute('data-run')); return; }
+            if (runBtn) { ev.preventDefault(); runTask(runBtn.getAttribute('data-run'), runBtn.textContent.trim()); return; }
 
             var resetBtn = el.closest('[data-reset]');
             if (resetBtn) { ev.preventDefault(); reset(resetBtn.getAttribute('data-reset')); return; }
@@ -678,9 +811,9 @@ define([], function () {
         function renderLibTable() {
             var tbody = $id('sgLibRows');
             if (!tbody) { return; }
-            tbody.innerHTML = '';
+            tbody.innerHTML = sgClean('');
             if (!sgLibraries.length) {
-                tbody.innerHTML = '<tr><td colspan="10">没有读到媒体库</td></tr>';
+                tbody.innerHTML = sgClean('<tr><td colspan="10">没有读到媒体库</td></tr>');
                 return;
             }
             var set = {};
@@ -694,7 +827,7 @@ define([], function () {
                 var wr = lib.writable
                     ? '<span class="sg-badge">可写</span>'
                     : '<span class="sg-badge warn">只读</span>';
-                tr.innerHTML = '<td class="sg-ck"><input type="checkbox" class="sg-lib2" /></td>' +
+                tr.innerHTML = sgClean('<td class="sg-ck"><input type="checkbox" class="sg-lib2" /></td>' +
                     '<td>' + (lib.name || '') + '</td>' +
                     '<td>' + typeText(lib.type) + '</td>' +
                     '<td>' + wr + '</td>' +
@@ -703,7 +836,7 @@ define([], function () {
                     '<td>' + onOff(lib.tmdb) + '</td>' +
                     '<td>' + onOff(lib.saveLocalMetadata) + '</td>' +
                     '<td>' + onOff(lib.multiVersionByMetadata) + '</td>' +
-                    '<td>' + langs + '</td>';
+                    '<td>' + langs + '</td>');
                 var box = tr.querySelector('.sg-lib2');
                 if (box) {
                     box.setAttribute('data-id', lib.id || '');
@@ -748,9 +881,9 @@ define([], function () {
         function renderPicker() {
             var list = $id('sgLibList');
             if (!list) { return; }
-            list.innerHTML = '';
+            list.innerHTML = sgClean('');
             if (!sgLibraries.length) {
-                list.innerHTML = '<div class="sg-ms-empty">没有读到媒体库</div>';
+                list.innerHTML = sgClean('<div class="sg-ms-empty">没有读到媒体库</div>');
                 updatePickerSummary();
                 return;
             }
@@ -795,7 +928,7 @@ define([], function () {
         function renderSubPicker() {
             var list = $id('sgSubList');
             if (!list) { return; }
-            list.innerHTML = '';
+            list.innerHTML = sgClean('');
             SUB_LANGS.forEach(function (pair) {
                 var item = document.createElement('label');
                 item.className = 'sg-ms-item';
@@ -847,7 +980,7 @@ define([], function () {
         function renderPluginSubLang() {
             var list = $id('sgMsSubLangList');
             if (!list) { return; }
-            list.innerHTML = '';
+            list.innerHTML = sgClean('');
             PLUGIN_SUB_LANGS.forEach(function (pair) {
                 var item = document.createElement('label');
                 item.className = 'sg-ms-item';
@@ -900,7 +1033,7 @@ define([], function () {
 
         function loadLibraries() {
             var list = $id('sgLibList');
-            if (list) { list.innerHTML = '<div class="sg-ms-empty">读取中…</div>'; }
+            if (list) { list.innerHTML = sgClean('<div class="sg-ms-empty">读取中…</div>'); }
             ApiClient.getJSON(ApiClient.getUrl('StrmGuard/Libraries')).then(function (d) {
                 sgLibraries = d.libraries || [];
                 sgScope = d.scope || [];
@@ -914,9 +1047,9 @@ define([], function () {
                     '｜可写库 ' + writable + '/' + sgLibraries.length +
                     (writable < sgLibraries.length ? '（灰掉的库在当前 Emby 上不支持批量写入）' : ''));
             }, function () {
-                if (list) { list.innerHTML = '<div class="sg-ms-empty">读取失败（需要管理员登录）</div>'; }
+                if (list) { list.innerHTML = sgClean('<div class="sg-ms-empty">读取失败（需要管理员登录）</div>'); }
                 var tbody = $id('sgLibRows');
-                if (tbody) { tbody.innerHTML = '<tr><td colspan="10">读取失败（需要管理员登录）</td></tr>'; }
+                if (tbody) { tbody.innerHTML = sgClean('<tr><td colspan="10">读取失败（需要管理员登录）</td></tr>'); }
                 libTarget('');
             });
         }
@@ -927,17 +1060,33 @@ define([], function () {
             return input.value === 'true';
         }
 
+        // 写入过程/结果只有一个出口：下面这张「库名 / 写入结果」表。
+        // 以前上面还有一条 sgLibResult 文案，接口返回「没有要改的项」时只更新那条，
+        // 表格一直停在「还没有执行过批量更新」，看起来像没点成功。
+        function renderApplyPending(names) {
+            var tbody = $id('sgApplyRows');
+            if (!tbody) { return; }
+            var label = (names && names.length) ? names.join('、') : '全部库（只读库自动跳过）';
+            tbody.innerHTML = sgClean('<tr><td colspan="2">写入中…（对象：' + label + '）</td></tr>');
+        }
+
         function renderApplyRows(d) {
             var tbody = $id('sgApplyRows');
             if (!tbody) { return; }
-            tbody.innerHTML = '';
+            tbody.innerHTML = sgClean('');
+
+            if (d && d.ok === false) {
+                tbody.innerHTML = sgClean('<tr><td colspan="2"><span style="color:#e0a37b">' +
+                    (d.message || '没有写入任何项') + '</span></td></tr>');
+                return;
+            }
 
             var changes = (d && d.changed) || [];
             var errors = (d && d.errors) || [];
             var names = (d && d.targets) || [];
 
             if (!names.length && !changes.length && !errors.length) {
-                tbody.innerHTML = '<tr><td colspan="2">没有可显示的结果</td></tr>';
+                tbody.innerHTML = sgClean('<tr><td colspan="2">没有可显示的结果</td></tr>');
                 return;
             }
 
@@ -948,10 +1097,10 @@ define([], function () {
                 errors.forEach(function (e) { if (!bad && e.indexOf(name + '：') === 0) { bad = e.substring(name.length + 1); } });
 
                 var tr = document.createElement('tr');
-                tr.innerHTML = '<td>' + name + '</td><td>' +
+                tr.innerHTML = sgClean('<td>' + name + '</td><td>' +
                     (bad ? '<span style="color:#e06b6b">失败：' + bad + '</span>'
                          : hit ? '<span class="sg-on">' + hit + '</span>'
-                               : '<span class="sg-off">本来就是所选值，无需改动</span>') + '</td>';
+                               : '<span class="sg-off">本来就是所选值，无需改动</span>') + '</td>');
                 tbody.appendChild(tr);
             });
 
@@ -960,12 +1109,13 @@ define([], function () {
                 var shown = names.some(function (n) { return e.indexOf(n + '：') === 0; });
                 if (shown) { return; }
                 var tr = document.createElement('tr');
-                tr.innerHTML = '<td>-</td><td><span style="color:#e06b6b">' + e + '</span></td>';
+                tr.innerHTML = sgClean('<td>-</td><td><span style="color:#e06b6b">' + e + '</span></td>');
                 tbody.appendChild(tr);
             });
         }
 
         function applyLibraryOptions() {
+            if (!sgConfirm('会把勾选的选项批量写进媒体库设置（实时监控 / TMDB / 多版本），确定？', 'lib:apply')) { return; }
             // 作用对象 = 已保存的媒体库范围（服务端也只按范围处理，传 Ids 也不看）
             var body = {
                 RealtimeMonitor: triValue('sgLibRealtime'),
@@ -980,19 +1130,17 @@ define([], function () {
             };
 
             var names = scopeNames(sgScope);
-            var out = $id('sgLibResult');
-            if (out) { out.textContent = '写入中（对象：' + (names.length ? names.join('、') : '全部库，只读跳过') + '）…'; }
+            renderApplyPending(names);
 
             // 先确保勾选已落盘，再写库设置——避免「刚勾完就点更新，服务端还用旧范围」
             saveScope(true).then(function () {
                 return serverPost('StrmGuard/Libraries/Apply', body);
             }).then(function (r) {
                 var d = typeof r === 'string' ? JSON.parse(r) : r;
-                if (out) { out.textContent = (d && d.message) || '已提交'; }
                 renderApplyRows(d);
                 loadLibraries();
             }, function () {
-                if (out) { out.textContent = '写入失败（查看 Emby 日志）'; }
+                renderApplyRows({ ok: false, message: '写入失败：接口没返回（查看 Emby 日志）' });
             });
         }
 
@@ -1079,20 +1227,39 @@ define([], function () {
                         try { raw = JSON.stringify(d); } catch (e0) { raw = String(d); }
                         tail.push('后端没给原因，原始返回 ' + ((raw || '空').substring(0, 160)));
                     }
-                    out.textContent = head + '，延迟 ' + ms + ' ms（' + tail.join('，') + '）';
-                    out.style.color = ok ? '#5fbf7f' : '#e06b6b';
+                    // 第 1 行：结论 + 延迟；第 2 行：这条延迟是走代理还是直连；
+                    // 第 3 行（失败时）：排查建议；第 4 行：内置元数据获取器覆盖数
+                    var viaProxy = !!(d && d.proxied);
+                    var isTimeout = false;
+                    if (!ok) {
+                        var msgLow = String((d && d.message) || '').toLowerCase();
+                        isTimeout = /超时|timeout|timed out/.test(msgLow) || ms >= 8000;
+                    }
+                    // 0.1.31：成功走正绿、失败走红，延迟数字单独加粗。
+                    var msTxt = '<b>' + (Number(ms) || 0) + '</b> ms';
+                    var line2 = (viaProxy ? '代理 + ' : '直连 + ') + 'api.themoviedb.org/3/configuration 延迟 ' +
+                                msTxt + (isTimeout ? ' 超时' : '');
+                    var lines = [head + '，延迟 ' + msTxt, line2];
+                    if (!ok) { lines.push('建议检查局域网代理服务是否正常，或检查代理地址是否正确'); }
+                    out.classList.add('sg-proxy-out');
+                    out.classList.remove('ok');
+                    out.classList.remove('bad');
+                    out.classList.add(ok ? 'ok' : 'bad');
+                    out.style.color = '';
+                    out.innerHTML = lines.join('<br>');
                 }
                 if (btn) { btn.disabled = false; }
             }, function () {
                 if (out) {
+                    out.classList.add('sg-proxy-out', 'bad');
                     out.textContent = '不可用：请求没发出去（查看 Emby 日志）';
-                    out.style.color = '#e06b6b';
+                    out.style.color = '';
                 }
                 if (btn) { btn.disabled = false; }
             });
         }
 
-        // 0.1.29：「应用」= 保存地址 → 接管 Emby 内置抓取器 → 顺手验证一次链路。
+        // 0.1.29：「应用」= 保存地址 → 接管 Emby 内置元数据获取器 → 顺手验证一次链路。
         // 以前这儿叫「测试」，测完什么也没存，用户得自己再去点保存，容易以为「测通了却没生效」。
         function applyProxy() {
             var urlInput = $id('OutboundProxyUrl');
@@ -1103,7 +1270,7 @@ define([], function () {
 
             if (btn) { btn.disabled = true; }
             if (out) {
-                out.textContent = '正在保存并应用到内置抓取器…';
+                out.textContent = '正在保存并应用到内置元数据获取器…';
                 out.style.color = '';
             }
 
@@ -1125,8 +1292,8 @@ define([], function () {
             });
         }
 
-        // ─────────────── 内置抓取器代理覆盖（0.1.21，只让刮削站域名借道） ───────────────
-        // 插件只给自己发请求走代理是不够的：Emby 内置的 TheMovieDb 抓取器有自己的 IHttpClient。
+        // ─────────────── 内置元数据获取器代理覆盖（0.1.21，只让刮削站域名借道） ───────────────
+        // 插件只给自己发请求走代理是不够的：Emby 内置的 TheMovieDb 元数据获取器有自己的 IHttpClient。
         // 这里把它的 HttpClient 字段换成一个「公网走代理、内网直连」的装饰器，原生刮削才会真正复活。
 
         function renderProviderProxy(d) {
@@ -1136,14 +1303,15 @@ define([], function () {
             var patched = patch.patched || 0;
 
             if (state) {
+                state.setAttribute('data-patched', String(patched || 0));
                 if (patched > 0) {
-                    state.textContent = '已覆盖 ' + patched + ' 个内置抓取器';
+                    state.textContent = '已覆盖 ' + patched + ' 个内置元数据获取器';
                     state.style.color = '#5fbf7f';
                 } else if (patch.enabled) {
                     state.textContent = '尚未覆盖（点左侧按钮应用）';
                     state.style.color = '#e0a37b';
                 } else {
-                    state.textContent = '代理未启用，内置抓取器直连';
+                    state.textContent = '代理未启用，内置元数据获取器直连';
                     state.style.color = '';
                 }
             }
@@ -1168,7 +1336,7 @@ define([], function () {
             var out = $id('sgProxyProviderResult');
             if (btn) { btn.disabled = true; }
             if (out && !silent) {
-                out.textContent = '正在给内置抓取器套代理…';
+                out.textContent = '正在给内置元数据获取器套代理…';
                 out.style.color = '';
             }
 
@@ -1176,7 +1344,7 @@ define([], function () {
                 var d = typeof r === 'string' ? JSON.parse(r) : r;
                 renderProviderProxy(d);
                 if (out && !(d && d.patch && d.patch.message)) {
-                    out.textContent = d && d.ok ? '已应用到内置抓取器' : '没有找到可覆盖的抓取器（查看 Emby 日志）';
+                    out.textContent = d && d.ok ? '已应用到内置元数据获取器' : '没有找到可覆盖的元数据获取器（查看 Emby 日志）';
                     out.style.color = d && d.ok ? '#5fbf7f' : '#e0a37b';
                 }
                 if (btn) { btn.disabled = false; }
@@ -1209,8 +1377,9 @@ define([], function () {
                 if (btn) { btn.disabled = false; }
             }, function () {
                 if (out) {
+                    out.classList.add('sg-proxy-out', 'bad');
                     out.textContent = '不可用：请求没发出去（查看 Emby 日志）';
-                    out.style.color = '#e06b6b';
+                    out.style.color = '';
                 }
                 if (btn) { btn.disabled = false; }
             });
@@ -1252,7 +1421,7 @@ define([], function () {
         function poolRes(src, html) {
             var c = POOL_SOURCES[src];
             var out = c ? $id(c.out) : null;
-            if (out) { out.innerHTML = html; }
+            if (out) { out.innerHTML = sgClean(html); }
         }
 
         // 逐把测：把页面上「没保存」的主 key + 备用 key 一起传，后端一把一把打最轻的请求
@@ -1334,8 +1503,8 @@ define([], function () {
             syncPools();
         }
 
-        // ─────────────── 抓取器排序（拖动） ───────────────
-        // 服务端 GET /StrmGuard/Fetchers?Type=Movie|Series 返回样本库里已启用的抓取器 id 列表，
+        // ─────────────── 元数据获取器排序（拖动） ───────────────
+        // 服务端 GET /StrmGuard/Fetchers?Type=Movie|Series 返回样本库里已启用的元数据获取器 id 列表，
         // POST /StrmGuard/Fetchers/Order {Type,Order} 把顺序写到范围内所有同类库。
         var FETCHER_NAMES = {
             TheMovieDb: 'TMDb',
@@ -1371,12 +1540,12 @@ define([], function () {
             return $id(type === 'Movie' ? 'sgFetchMovie' : 'sgFetchTv');
         }
 
-        // 0.1.29：列表改成「这台机器上所有抓取器」，已启用的排在前面并勾上。
+        // 0.1.29：列表改成「这台机器上所有元数据获取器」，已启用的排在前面并勾上。
         // 以前只列已启用的，所以新装插件（豆瓣）点「重新读取」永远看不到 —— 它本来就不在启用列表里。
         function renderFetchers(type, ids, available) {
             var box = fetchBox(type);
             if (!box) { return; }
-            box.innerHTML = '';
+            box.innerHTML = sgClean('');
 
             var enabled = ids || [];
             var all = enabled.slice();
@@ -1385,7 +1554,7 @@ define([], function () {
             });
 
             if (!all.length) {
-                box.innerHTML = '<div class="sg-fetch-empty">这台 Emby 没枚举到抓取器（可能还没装任何刮削插件）。</div>';
+                box.innerHTML = sgClean('<div class="sg-fetch-empty">这台 Emby 没枚举到元数据获取器（可能还没装任何刮削插件）。</div>');
                 return;
             }
 
@@ -1396,11 +1565,11 @@ define([], function () {
                 item.setAttribute('data-id', id);
                 item.setAttribute('data-on', on ? '1' : '0');
                 item.setAttribute('title', on ? '拖动可调整优先级' : '未启用：勾上再保存就会写进库');
-                item.innerHTML = '<input type="checkbox" class="sg-fetch-on"' + (on ? ' checked' : '') + ' />' +
+                item.innerHTML = sgClean('<input type="checkbox" class="sg-fetch-on"' + (on ? ' checked' : '') + ' />' +
                     '<span class="sg-fetch-idx">' + (on ? (enabled.indexOf(id) + 1) : '-') + '</span>' +
                     '<span class="sg-fetch-name">' + fetcherLabel(id) + '</span>' +
                     '<span class="sg-fetch-id">' + id + '</span>' +
-                    '<span class="sg-grip">≡</span>';
+                    '<span class="sg-grip">≡</span>');
                 box.appendChild(item);
             });
             bindFetchDrag(box);
@@ -1467,7 +1636,7 @@ define([], function () {
         function loadFetchers() {
             ['Movie', 'Series'].forEach(function (type) {
                 var box = fetchBox(type);
-                if (box) { box.innerHTML = '<div class="sg-fetch-empty">读取中…</div>'; }
+                if (box) { box.innerHTML = sgClean('<div class="sg-fetch-empty">读取中…</div>'); }
 
                 ApiClient.getJSON(ApiClient.getUrl('StrmGuard/Fetchers?Type=' + type)).then(function (d) {
                     renderFetchers(type, d.fetchers || [], d.available || []);
@@ -1475,7 +1644,7 @@ define([], function () {
                     if (hint) { hint.textContent = (d.message || '') + (d.type ? '（类型 ' + d.type + '）' : ''); }
                 }, function () {
                     var b = fetchBox(type);
-                    if (b) { b.innerHTML = '<div class="sg-fetch-empty">读取失败（需要管理员登录）</div>'; }
+                    if (b) { b.innerHTML = sgClean('<div class="sg-fetch-empty">读取失败（需要管理员登录）</div>'); }
                 });
             });
         }
@@ -1508,6 +1677,7 @@ define([], function () {
         }
 
         function applyMultiVersion() {
+            if (!sgConfirm('多版本合并会按所选策略重命名并合并同库内的多份文件，确定执行？', 'mv:apply')) { return; }
             var movies = triText('sgMvMovies');
             var tv = triText('sgMvTv');
             var out = $id('sgMvResult');
@@ -1534,6 +1704,7 @@ define([], function () {
 
         // ─────────── 实验性：拼音首字母排序（0.1.25）───────────
         function pinyinRun(apply) {
+            if (apply && !sgConfirm('会把 Emby 里的排序名批量改成拼音首字母，确定写入？', 'pinyin:apply')) { return; }
             var out = $id('sgPinyinResult');
             if (out) { out.textContent = apply ? '正在写排序名…' : '正在统计…'; }
 
@@ -1572,7 +1743,7 @@ define([], function () {
             if (!box) { return; }
             ApiClient.getJSON(ApiClient.getUrl('StrmGuard/Libraries')).then(function (d) {
                 var libs = (d && d.libraries) || [];
-                if (!libs.length) { box.innerHTML = '<span class="sg-hint">没读到媒体库</span>'; return; }
+                if (!libs.length) { box.innerHTML = sgClean('<span class="sg-hint">没读到媒体库</span>'); return; }
                 var html = '';
                 libs.forEach(function (l) {
                     var id = l.id || l.itemId || '';
@@ -1580,9 +1751,9 @@ define([], function () {
                     var label = (l.name || '?') + (l.type ? '（' + l.type + '）' : '');
                     html += '<label><input type="checkbox" class="sg-mlib" value="' + id + '" /><span>' + label + '</span></label>';
                 });
-                box.innerHTML = html || '<span class="sg-hint">没读到可用的库 id</span>';
+                box.innerHTML = sgClean(html || '<span class="sg-hint">没读到可用的库 id</span>');
             }, function () {
-                box.innerHTML = '<span class="sg-hint">读取媒体库失败</span>';
+                box.innerHTML = sgClean('<span class="sg-hint">读取媒体库失败</span>');
             });
         }
 
@@ -1606,10 +1777,10 @@ define([], function () {
                     if (!rows) { return; }
                     var list = (d && d.rows) || [];
                     if (!list.length) {
-                        rows.innerHTML = '<tr><td colspan="5">没有发现断档</td></tr>';
+                        rows.innerHTML = sgClean('<tr><td colspan="5">没有发现断档</td></tr>');
                         return;
                     }
-                    rows.innerHTML = '';
+                    rows.innerHTML = sgClean('');
                     list.forEach(function (r) {
                         var tr = document.createElement('tr');
                         var ck = document.createElement('td');
@@ -1647,6 +1818,7 @@ define([], function () {
         }
 
         function fillMissingMetadata() {
+            if (!sgConfirm('会把选中剧集的刮削标记重置并投递增量入库，等于对这些剧重刮一遍，确定？', 'missing:fill')) { return; }
             var out = $id('sgMissingResult');
             var ids = pickedMissingLibs();
             var series = pickedMissingSeries();
@@ -1764,6 +1936,9 @@ define([], function () {
         var verBtn = $id('sgVerCheck');
         if (verBtn) { verBtn.onclick = function () { loadVersion(true); }; }
 
+        var diagBtn = $id('sgDiag');
+        if (diagBtn) { diagBtn.onclick = exportDiagnostics; }
+
         var proxyBtn = $id('sgProxyTest');
         if (proxyBtn) { proxyBtn.onclick = function () { applyProxy(); }; }
         var proxyDirectBtn = $id('sgProxyTestDirect');
@@ -1773,6 +1948,7 @@ define([], function () {
 
         renderSubPicker();
         bindPools();
+        bindFieldRanges();
         load();
         loadVersion(false);
         setTimeout(refreshStatus, 800);
@@ -1801,3 +1977,234 @@ define([], function () {
         boot();
     };
 });
+/* ===== SG-UI-CD-JS-BEGIN ===== */
+
+(function () {
+  if (window.__sgUiCd) { return; }
+  window.__sgUiCd = 1;
+
+  var HINT_KEYS = ['管的是', '参考值', '推荐', '提醒', '代价', '影响面', '注意'];
+  var HINT_RE = new RegExp('(^|[。；;\n]\s*)(' + HINT_KEYS.join('|') + ')(\s*[：:]?)', 'g');
+
+  function decorateHints(root) {
+    var hints = root.querySelectorAll('.sg-hint');
+    for (var i = 0; i < hints.length; i++) {
+      var h = hints[i];
+      if (h.getAttribute('data-sgk')) { continue; }
+      h.setAttribute('data-sgk', '1');
+      var walker = document.createTreeWalker(h, NodeFilter.SHOW_TEXT, null, false);
+      var nodes = [], n;
+      while ((n = walker.nextNode())) { nodes.push(n); }
+      for (var k = 0; k < nodes.length; k++) {
+        var node = nodes[k], raw = node.nodeValue;
+        if (!raw || !/(管的是|参考值|推荐|提醒|代价|影响面|注意)/.test(raw)) { continue; }
+        var html = raw.replace(HINT_RE, function (m, p1, p2, p3) {
+          return p1 + '<span class="sg-k">' + p2 + (p3 || '').trim() + '</span> ';
+        });
+        if (html === raw) { continue; }
+        var s = document.createElement('span');
+        s.innerHTML = sgClean(html);
+        node.parentNode.replaceChild(s, node);
+      }
+    }
+  }
+
+  function buildChips(panel) {
+    if (!panel || panel.querySelector(':scope > .sg-chips')) { return; }
+    var secs = panel.querySelectorAll(':scope > .sg-sec');
+    if (secs.length < 2) { return; }
+    var bar = document.createElement('div');
+    bar.className = 'sg-chips';
+    var chips = [];
+    for (var i = 0; i < secs.length; i++) {
+      var h = secs[i].querySelector(':scope > h3');
+      if (!h) { continue; }
+      if (!secs[i].id) { secs[i].id = (panel.id || 'sgp') + '-sec' + i; }
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'sg-chip';
+      b.textContent = h.textContent.replace(/（.*?）/g, '').trim();
+      b.setAttribute('data-target', secs[i].id);
+      b.addEventListener('click', function () {
+        var el = document.getElementById(this.getAttribute('data-target'));
+        if (!el) { return; }
+        /* scrollIntoView 会自己找最近的可滚祖先，Emby 把内容套在带 overflow 的容器里也能滚；
+           原来写死 window.scrollTo，滚动条不在 window 上时就是「点了没反应」 */
+        try { el.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
+        catch (err) { el.scrollIntoView(true); }
+      });
+      bar.appendChild(b);
+      chips.push({ btn: b, sec: secs[i] });
+    }
+    if (!chips.length) { return; }
+    panel.insertBefore(bar, panel.firstChild);
+
+    // 滚动时高亮当前分区
+    var ticking = false;
+    function onScroll() {
+      if (ticking) { return; }
+      ticking = true;
+      window.requestAnimationFrame(function () {
+        ticking = false;
+        var best = null, bestTop = -1e9;
+        for (var j = 0; j < chips.length; j++) {
+          var top = chips[j].sec.getBoundingClientRect().top;
+          if (top - 110 <= 0 && top > bestTop) { bestTop = top; best = chips[j]; }
+        }
+        if (!best) { best = chips[0]; }
+        for (var t = 0; t < chips.length; t++) {
+          chips[t].btn.classList.toggle('on', chips[t] === best);
+        }
+      });
+    }
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    onScroll();
+  }
+
+  function markSections(root) {
+    var secs = root.querySelectorAll('.sg-sec');
+    for (var i = 0; i < secs.length; i++) {
+      var h = secs[i].querySelector(':scope > h3');
+      if (!h) { continue; }
+      var t = h.textContent || '';
+      if (t.indexOf('高风险') >= 0 || t.indexOf('删除') >= 0) { secs[i].classList.add('sg-danger'); }
+      var pid = (secs[i].parentElement && secs[i].parentElement.id) || '';
+      if (pid === 'sgPanel-home' && t.indexOf('总开关') >= 0) {
+        secs[i].classList.add('sg-switchgrid');
+      }
+      if (pid === 'sgPanel-lab' && t.indexOf('高风险') < 0 && !secs[i].getAttribute('data-sgb')) {
+        secs[i].classList.add('sg-beta'); secs[i].setAttribute('data-sgb', '1');
+      }
+    }
+  }
+
+  function fillEmptyTables(root) {
+    var tables = root.querySelectorAll('table.sg-table');
+    for (var i = 0; i < tables.length; i++) {
+      var tb = tables[i].tBodies[0];
+      if (!tb) { continue; }
+      var rows = tb.rows, real = 0;
+      for (var r = 0; r < rows.length; r++) {
+        if (!rows[r].classList.contains('sg-empty')) { real++; }
+      }
+      var hasEmpty = !!tb.querySelector('tr.sg-empty');
+      if (real === 0 && !hasEmpty) {
+        var cols = tables[i].tHead && tables[i].tHead.rows[0] ? tables[i].tHead.rows[0].cells.length : 3;
+        var tr = document.createElement('tr');
+        tr.className = 'sg-empty';
+        var td = document.createElement('td');
+        td.colSpan = cols;
+        td.textContent = '还没有记录';
+        tr.appendChild(td);
+        tb.appendChild(tr);
+      } else if (real > 0 && hasEmpty) {
+        var e = tb.querySelector('tr.sg-empty');
+        if (e) { e.parentNode.removeChild(e); }
+      }
+    }
+  }
+
+  function paint() {
+    var page = document.getElementById('StrmGuardPage');
+    if (!page) { return; }
+    decorateHints(page);
+    markSections(page);
+    fillEmptyTables(page);
+    var panels = page.querySelectorAll('.sg-panel');
+    for (var i = 0; i < panels.length; i++) { buildChips(panels[i]); }
+    // 「配置已载入」这类一次性提示 3 秒后淡出，别一直占着顶部
+    var st = document.getElementById('sgStatus');
+    if (st && !st.getAttribute('data-faded')) {
+      st.setAttribute('data-faded', '1');
+      setTimeout(function () { if (st.textContent && st.textContent.length < 24) { st.style.opacity = '0'; } }, 3000);
+    }
+  }
+
+  var timer = null;
+  function schedule() {
+    if (timer) { clearTimeout(timer); }
+    timer = setTimeout(paint, 200);
+  }
+
+  function boot() {
+    paint();
+    var page = document.getElementById('StrmGuardPage');
+    if (!page) { return; }
+    var mo = new MutationObserver(function () { schedule(); });
+    mo.observe(page, { childList: true, subtree: true });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    setTimeout(boot, 600);
+  }
+})();
+/* ===== SG-UI-CD-JS-END ===== */
+/* ===== SG-UI-EF-JS-BEGIN ===== */
+(function () {
+  'use strict';
+  function txt(el) { return (el.textContent || '').replace(/\s+/g, ' ').trim(); }
+
+  function relayout() {
+    var page = document.getElementById('StrmGuardPage');
+    if (!page) { return; }
+
+    var secs = page.querySelectorAll('.sg-panel .sg-sec');
+    var multi = null, sub = null;
+    for (var i = 0; i < secs.length; i++) {
+      var s = secs[i];
+      var h = s.querySelector(':scope > h3');
+      if (!h) { continue; }
+      var t = txt(h);
+      if (t.indexOf('元数据获取器顺序') >= 0) {
+        s.classList.add('sg-2col'); s.classList.add('sg-fetchcols');
+      } else if (t.indexOf('多源聚合') >= 0) {
+        s.classList.add('sg-2col'); multi = s;
+      } else if (t.indexOf('字幕（OpenSubtitles）') >= 0 || t.indexOf('字幕(OpenSubtitles)') >= 0) {
+        sub = s;
+      }
+    }
+
+    /* 把「字幕」整块并进多源聚合，做成带小标题的子网格 */
+    if (multi && sub && !multi.querySelector('.sg-subgrid')) {
+      var grid = document.createElement('div');
+      grid.className = 'sg-subgrid';
+      var title = document.createElement('div');
+      title.className = 'sg-sub';
+      title.textContent = '字幕（OpenSubtitles）';
+      grid.appendChild(title);
+      var kids = Array.prototype.slice.call(sub.children);
+      for (var k = 0; k < kids.length; k++) {
+        if (kids[k].tagName === 'H3') { continue; }
+        grid.appendChild(kids[k]);
+      }
+      multi.appendChild(grid);
+      if (sub.parentNode) { sub.parentNode.removeChild(sub); }
+    }
+
+    /* 字幕后并进「多源聚合」后，把页内 chips 里那条「字幕」摘掉，避免死链 */
+    var chips = page.querySelectorAll('.sg-chip');
+    for (var c = 0; c < chips.length; c++) {
+      var ct = txt(chips[c]);
+      if (ct === '字幕' || (ct.indexOf('字幕') === 0 && ct.length <= 12)) {
+        chips[c].parentNode.removeChild(chips[c]);
+      }
+    }
+  }
+
+  function boot() { try { relayout(); } catch (e) {} }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+  /* 页签切换 / 数据重绘后再校正一次（幂等，字幕块已搬走就不再执行） */
+  document.addEventListener('click', function (e) {
+    var t = e.target;
+    if (t && t.closest && t.closest('.sg-tab')) { setTimeout(boot, 60); }
+  }, true);
+})();
+/* ===== SG-UI-EF-JS-END ===== */
+
+

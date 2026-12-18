@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -27,6 +27,11 @@ namespace StrmGuard.Api
 {
     [Route("/StrmGuard/Status", "GET", Summary = "STRM Guard 运行状态")]
     public class GetStrmGuardStatus : IReturn<object>
+    {
+    }
+
+    [Route("/StrmGuard/Diagnostics", "GET", Summary = "一键导出诊断信息（脱敏）")]
+    public class GetStrmGuardDiagnostics : IReturn<object>
     {
     }
 
@@ -145,29 +150,29 @@ namespace StrmGuard.Api
         public string ProxyUrl { get; set; }
     }
 
-    [Route("/StrmGuard/Proxy/Providers", "GET", Summary = "查看代理作用范围：已覆盖多少个 Emby 内置抓取器")]
+    [Route("/StrmGuard/Proxy/Providers", "GET", Summary = "查看代理作用范围：已覆盖多少个 Emby 内置元数据获取器")]
     public class GetStrmGuardProviderProxy : IReturn<object>
     {
     }
 
-    [Route("/StrmGuard/Proxy/Providers/Apply", "POST", Summary = "把代理作用范围应用到 Emby 内置抓取器（TMDB / OpenSubtitles / OMDb 等）")]
+    [Route("/StrmGuard/Proxy/Providers/Apply", "POST", Summary = "把代理作用范围应用到 Emby 内置元数据获取器（TMDB / OpenSubtitles / OMDb 等）")]
     public class ApplyStrmGuardProviderProxy : IReturn<object>
     {
     }
 
-    [Route("/StrmGuard/Fetchers", "GET", Summary = "读取某一类型（Movie/Series）的抓取器顺序")]
+    [Route("/StrmGuard/Fetchers", "GET", Summary = "读取某一类型（Movie/Series）的元数据获取器顺序")]
     public class GetStrmGuardFetchers : IReturn<object>
     {
         /// <summary>Movie 或 Series（也接受 movies / tvshows 这类 collectionType 写法）。</summary>
         public string Type { get; set; }
     }
 
-    [Route("/StrmGuard/Fetchers/Order", "POST", Summary = "把抓取器顺序写到范围内所有同类库")]
+    [Route("/StrmGuard/Fetchers/Order", "POST", Summary = "把元数据获取器顺序写到范围内所有同类库")]
     public class SetStrmGuardFetcherOrder : IReturn<object>
     {
         public string Type { get; set; }
 
-        /// <summary>分号分隔的抓取器 id，按想要的先后顺序排列。</summary>
+        /// <summary>分号分隔的元数据获取器 id，按想要的先后顺序排列。</summary>
         public string Order { get; set; }
     }
 
@@ -274,13 +279,208 @@ namespace StrmGuard.Api
             _appHost = appHost;
             _providerManager = providerManager;
             _jsonSerializer = jsonSerializer;
+
+            // 0.1.31：插件构造函数注入不到 ITaskManager，这里交给 Plugin，
+            // 保存配置时用它把「每日维护时间」同步到计划任务触发器（页面上那个「应用」按钮）。
+            Plugin.TaskManager = taskManager;
+            try
+            {
+                var plugin = Plugin.Instance;
+                if (plugin != null)
+                {
+                    plugin.ApplyMaintenanceHour();
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        /// <summary>
+        /// 一键导出诊断：版本、配置摘要（Key 只留前 4 位）、状态库分布、闸门计数、各任务上次结果。
+        /// 全程只读，不改任何配置，可以放心整段复制出去排查。
+        /// </summary>
+        public object Get(GetStrmGuardDiagnostics request)
+        {
+            var cfg = Plugin.Settings;
+            var runtime = StrmGuardRuntime.Current;
+            var report = new Dictionary<string, object>();
+
+            report["生成时间"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            report["插件版本"] = Plugin.Instance == null ? "" : Plugin.Instance.Version.ToString();
+            try
+            {
+                report["Emby 版本"] = _appHost == null ? "" : _appHost.ApplicationVersion.ToString();
+            }
+            catch (Exception)
+            {
+                report["Emby 版本"] = "";
+            }
+
+            report["运行时"] = Environment.OSVersion + " / .NET " + Environment.Version;
+            report["数据目录"] = runtime.DataFolder;
+
+            var scopeCount = (cfg.LibraryScopeIds ?? string.Empty)
+                .Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Length;
+
+            report["配置摘要"] = new Dictionary<string, object>
+            {
+                { "StrmRoots", cfg.StrmRoots },
+                { "ExcludeFolders", cfg.ExcludeFolders },
+                { "媒体库范围数量（0 = 全部）", scopeCount },
+                { "增量入库", cfg.EnableInventory },
+                { "媒体信息探测", cfg.EnableProbe },
+                { "TMDB 刮削", cfg.EnableScrape },
+                { "字幕落地", cfg.EnableSubtitle },
+                { "缺失海报补齐", cfg.EnablePosterFill },
+                { "多版本合并", cfg.EnableMultiVersion },
+                { "多源：豆瓣/OMDb/Fanart", (cfg.EnableDouban ? "豆" : "-") + (cfg.EnableOmdb ? "O" : "-") + (cfg.EnableFanart ? "F" : "-") },
+                { "有人在看时让路", cfg.PauseOnPlayback },
+                { "每日维护", cfg.EnableMaintenance },
+                { "每日维护时间", cfg.MaintenanceHour + ":00" },
+                { "域名限速（次/分）", cfg.PerHostRequestsPerMinute },
+                { "域名并发", cfg.PerHostConcurrency },
+                { "刮削限速（次/分）", cfg.ScrapePerMinute },
+                { "刮削并发", cfg.ScrapeConcurrency },
+                { "出站代理", cfg.OutboundProxyEnabled ? (cfg.OutboundProxyUrl ?? string.Empty) : "关" },
+                { "TMDB Key", MaskSecret(cfg.TmdbApiKey) },
+                { "TMDB Key 池", MaskSecret(cfg.TmdbApiKeys) },
+                { "OpenSubtitles Key", MaskSecret(cfg.OpenSubtitlesApiKey) },
+                { "OMDb Key", MaskSecret(cfg.OmdbApiKey) },
+                { "Fanart Key", MaskSecret(cfg.FanartApiKey) },
+                { "豆瓣 Cookie", string.IsNullOrWhiteSpace(cfg.DoubanCookies) ? "（空）" : "已填写" }
+            };
+
+            List<StrmRecord> records;
+            try
+            {
+                records = runtime.State.GetAll() ?? new List<StrmRecord>();
+            }
+            catch (Exception)
+            {
+                records = new List<StrmRecord>();
+            }
+
+            var byStatus = new Dictionary<string, int>();
+            foreach (var record in records)
+            {
+                var key = string.IsNullOrWhiteSpace(record.Status) ? "unknown" : record.Status;
+                int seen;
+                byStatus.TryGetValue(key, out seen);
+                byStatus[key] = seen + 1;
+            }
+
+            report["状态库"] = new Dictionary<string, object>
+            {
+                { "记录数", records.Count },
+                { "按状态分布", byStatus }
+            };
+
+            try
+            {
+                var statePath = Path.Combine(runtime.DataFolder ?? string.Empty, "state.xml");
+                report["状态库文件"] = File.Exists(statePath)
+                    ? statePath + "（" + (new FileInfo(statePath).Length / 1024) + " KB）"
+                    : statePath + "（尚未落盘）";
+            }
+            catch (Exception)
+            {
+            }
+
+            var errors = new List<Dictionary<string, object>>();
+            foreach (var record in records.Where(r => !string.IsNullOrWhiteSpace(r.LastError)).Take(15))
+            {
+                errors.Add(new Dictionary<string, object>
+                {
+                    { "Path", record.Path },
+                    { "LastError", record.LastError }
+                });
+            }
+
+            report["最近错误"] = errors;
+
+            try
+            {
+                report["闸门（按域名）"] = runtime.Governor.Snapshot();
+            }
+            catch (Exception ex)
+            {
+                report["闸门（按域名）"] = "读取失败：" + ex.Message;
+            }
+
+            try
+            {
+                var tasks = new List<Dictionary<string, object>>();
+                if (_taskManager != null)
+                {
+                    foreach (var worker in _taskManager.ScheduledTasks)
+                    {
+                        if (worker == null || worker.ScheduledTask == null)
+                        {
+                            continue;
+                        }
+
+                        var task = worker.ScheduledTask;
+                        if (!string.Equals(task.Category, "STRM Guard", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        var item = new Dictionary<string, object>();
+                        item["Key"] = task.Key;
+                        item["Name"] = task.Name;
+
+                        try
+                        {
+                            var last = worker.LastExecutionResult;
+                            item["上次状态"] = last == null ? "未运行" : last.Status.ToString();
+                            item["上次开始"] = last == null || last.StartTimeUtc == DateTime.MinValue
+                                ? ""
+                                : last.StartTimeUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+                            item["上次结束"] = last == null || last.EndTimeUtc == DateTime.MinValue
+                                ? ""
+                                : last.EndTimeUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+                        }
+                        catch (Exception)
+                        {
+                        }
+
+                        tasks.Add(item);
+                    }
+                }
+
+                report["任务"] = tasks;
+            }
+            catch (Exception ex)
+            {
+                report["任务"] = "读取失败：" + ex.Message;
+            }
+
+            return report;
+        }
+
+        /// <summary>Key 只留前 4 位，避免诊断信息传出去把额度送人。</summary>
+        private static string MaskSecret(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return "（空）";
+            }
+
+            var trimmed = value.Trim();
+            if (trimmed.Length <= 4)
+            {
+                return "****";
+            }
+
+            return trimmed.Substring(0, 4) + "****（长度 " + trimmed.Length + "）";
         }
 
         public object Get(GetStrmGuardStatus request)
         {
             var cfg = Plugin.Settings;
             var runtime = StrmGuardRuntime.Current;
-            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.PluginDataFolder);
 
             var records = runtime.State.GetAll();
 
@@ -347,7 +547,7 @@ namespace StrmGuard.Api
         public object Get(GetStrmGuardItems request)
         {
             var runtime = StrmGuardRuntime.Current;
-            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.PluginDataFolder);
 
             var limit = request == null || request.Limit <= 0 ? 200 : Math.Min(request.Limit, 2000);
             var status = request == null ? null : request.Status;
@@ -446,7 +646,8 @@ namespace StrmGuard.Api
                     current = i.Current,
                     recommended = i.Recommended,
                     reason = i.Reason,
-                    safeToApply = i.SafeToApply
+                    safeToApply = i.SafeToApply,
+                    applyMode = i.ApplyMode
                 }).ToList(),
                 warnings = health.Warnings
             };
@@ -584,7 +785,7 @@ namespace StrmGuard.Api
             }
 
             var runtime = StrmGuardRuntime.Current;
-            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.PluginDataFolder);
 
             var options = new HttpRequestOptions
             {
@@ -762,7 +963,7 @@ namespace StrmGuard.Api
         {
             var cfg = Plugin.Settings;
             var runtime = StrmGuardRuntime.Current;
-            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.PluginDataFolder);
 
             return new
             {
@@ -774,15 +975,15 @@ namespace StrmGuard.Api
                     hosts = cfg.OutboundProxyHosts
                 },
                 patch = ProviderProxy.Snapshot(),
-                scope = "Emby 服务器进程内所有对公网的 HTTP(S) 出站请求（插件刮削/字幕/补图 + 内置 TMDB 等抓取器），内网与环回永远直连；与播放链路无关"
+                scope = "Emby 服务器进程内所有对公网的 HTTP(S) 出站请求（插件刮削/字幕/补图 + 内置 TMDB 等元数据获取器），内网与环回永远直连；与播放链路无关"
             };
         }
 
-        /// <summary>把代理作用范围应用到内置抓取器（神医助手同款做法：给抓取器实例套一层代理装饰器）。</summary>
+        /// <summary>把代理作用范围应用到内置元数据获取器（给元数据获取器实例套一层代理装饰器）。</summary>
         public object Post(ApplyStrmGuardProviderProxy request)
         {
             var runtime = StrmGuardRuntime.Current;
-            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.PluginDataFolder);
 
             ProviderProxy.Apply(_appHost, _providerManager, _logger, "manual");
 
@@ -985,7 +1186,7 @@ namespace StrmGuard.Api
             }
 
             var runtime = StrmGuardRuntime.Current;
-            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.PluginDataFolder);
 
             var options = new HttpRequestOptions
             {
@@ -1679,7 +1880,7 @@ namespace StrmGuard.Api
                 imageAvailable,
                 order = fetchers,
                 message = fetchers.Length == 0
-                    ? ("没读到已启用的抓取器；这台 Emby 上可用的有 " + available.Count + " 个，勾选后保存即可启用")
+                    ? ("没读到已启用的元数据获取器；这台 Emby 上可用的有 " + available.Count + " 个，勾选后保存即可启用")
                     : "样本库：" + sample
             };
         }
@@ -1706,10 +1907,11 @@ namespace StrmGuard.Api
             var ids = LibraryScope.ParseIds(Plugin.Settings).ToList();
             var errors = new List<string>();
             var known = LibraryOptionsService.AllFetcherNames(_appHost);
-            var changes = LibraryOptionsService.ApplyFetcherOrder(_libraryManager, ids, type, order, known, errors);
+            var imageNames = LibraryOptionsService.AllImageFetcherNames(_appHost);
+            var changes = LibraryOptionsService.ApplyFetcherOrder(_libraryManager, ids, type, order, known, errors, imageNames);
 
-            foreach (var c in changes) { _logger.Info("STRM Guard: 抓取器排序 - {0}", c); }
-            foreach (var e in errors) { _logger.Warn("STRM Guard: 抓取器排序失败 - {0}", e); }
+            foreach (var c in changes) { _logger.Info("STRM Guard: 元数据获取器排序 - {0}", c); }
+            foreach (var e in errors) { _logger.Warn("STRM Guard: 元数据获取器排序失败 - {0}", e); }
 
             return new
             {
@@ -1720,11 +1922,11 @@ namespace StrmGuard.Api
                 errors,
                 message = changes.Count == 0
                     ? ("没有可写的库（该类型在治理范围内没有可写库）" + (errors.Count == 0 ? "" : "；失败 " + errors.Count + " 条"))
-                    : "已重排 " + changes.Count + " 个库的 " + type + " 抓取器"
+                    : "已重排 " + changes.Count + " 个库的 " + type + " 元数据获取器"
             };
         }
 
-        /// <summary>电影 / 电视剧分开开关「同库内按元数据合并多版本」——对应神医助手的合并方案。</summary>
+        /// <summary>电影 / 电视剧分开开关「同库内按元数据合并多版本」。</summary>
         public object Post(ApplyStrmGuardMultiVersion request)
         {
             if (request == null || (!request.Movies.HasValue && !request.Tv.HasValue))
@@ -1856,7 +2058,7 @@ namespace StrmGuard.Api
             }
 
             var runtime = StrmGuardRuntime.Current;
-            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.PluginDataFolder);
 
             var results = new List<object>();
             var okCount = 0;
@@ -2199,7 +2401,7 @@ namespace StrmGuard.Api
                 : request.What.Trim().ToLowerInvariant();
 
             var runtime = StrmGuardRuntime.Current;
-            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.DataFolderPath);
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.PluginDataFolder);
 
             var affected = 0;
             var records = runtime.State.GetAll();
