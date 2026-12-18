@@ -417,7 +417,7 @@ define([], function () {
             var resetBtn = el.closest('[data-reset]');
             if (resetBtn) { ev.preventDefault(); reset(resetBtn.getAttribute('data-reset')); return; }
 
-            // 媒体库多选下拉（治理范围）
+            // 媒体库多选下拉（媒体库范围）
             var msToggle = el.closest('[data-ms-toggle]');
             if (msToggle) { ev.preventDefault(); togglePicker(msToggle.getAttribute('data-ms-toggle')); return; }
 
@@ -477,7 +477,7 @@ define([], function () {
             });
         }
 
-        // 勾选变化后立刻刷新摘要；治理范围的勾选会顺手写回服务端（两页共用同一份数据，不写就会不一致）
+        // 勾选变化后立刻刷新摘要；媒体库范围的勾选会顺手写回服务端（两页共用同一份数据，不写就会不一致）
         function onDocChange(ev) {
             var t = ev.target;
             if (!t || !t.classList) { return; }
@@ -529,7 +529,7 @@ define([], function () {
         if (statusBtn) { statusBtn.onclick = refreshStatus; }
 
         // ─────────────── 媒体库：一处模型，两处视图 ───────────────
-        // sgScope = 服务端已保存的治理范围（空数组 = 全部库）。
+        // sgScope = 服务端已保存的媒体库范围（空数组 = 全部库）。
         // 首页那份下拉（.sg-lib）和「媒体库设置」页表格（.sg-lib2）都只是它的视图，
         // 任何一边改动都写回 sgScope 并立刻 POST，避免两处不一致。
         var sgLibraries = [];
@@ -601,7 +601,7 @@ define([], function () {
             }, 400);
         }
 
-        // 0.1.29：「仅电影 / 仅剧集」——按库类型一键收窄治理范围。
+        // 0.1.29：「仅电影 / 仅剧集」——按库类型一键收窄媒体库范围。
         // 不是筛显示，而是真的改写勾选并立即保存，跟手点勾选框同一个结果。
         function pickByType(type) {
             if (!sgLibraries.length) {
@@ -632,7 +632,7 @@ define([], function () {
             return serverPost('StrmGuard/Libraries/Scope', { Ids: payload }).then(function (r) {
                 var d = typeof r === 'string' ? JSON.parse(r) : r;
                 if (!silent) { libHint((d && d.message) || '已保存'); }
-                else { libHint('治理范围已自动保存：' + ((d && d.message) || 'ok')); }
+                else { libHint('媒体库范围已自动保存：' + ((d && d.message) || 'ok')); }
                 if (d && d.scope) { sgScope = d.scope; applyModelToChecks(); renderLibTargetLine(); }
             }, function () {
                 libHint('保存范围失败（需要管理员登录）');
@@ -650,8 +650,8 @@ define([], function () {
         function renderLibTargetLine() {
             var names = scopeNames(sgScope);
             libTarget(sgScope.length === 0
-                ? '治理范围：全部 ' + sgLibraries.length + ' 个库（含以后新增的，只读库会被跳过）'
-                : '治理范围：' + names.length + ' 个库 —— ' + names.join('、'));
+                ? '媒体库范围：全部 ' + sgLibraries.length + ' 个库（含以后新增的，只读库会被跳过）'
+                : '媒体库范围：' + names.length + ' 个库 —— ' + names.join('、'));
         }
 
         function onOff(v, onText, offText) {
@@ -714,7 +714,7 @@ define([], function () {
             });
         }
 
-        // ── 治理范围：多选下拉（首页） ──
+        // ── 媒体库范围：多选下拉（首页） ──
         function updatePickerSummary() {
             var boxes = $$('.sg-lib');
             var picked = boxes.filter(function (b) { return b.checked; });
@@ -966,7 +966,7 @@ define([], function () {
         }
 
         function applyLibraryOptions() {
-            // 作用对象 = 已保存的治理范围（服务端也只按范围处理，传 Ids 也不看）
+            // 作用对象 = 已保存的媒体库范围（服务端也只按范围处理，传 Ids 也不看）
             var body = {
                 RealtimeMonitor: triValue('sgLibRealtime'),
                 EnableTmdb: triValue('sgLibTmdb'),
@@ -1537,7 +1537,7 @@ define([], function () {
             var out = $id('sgPinyinResult');
             if (out) { out.textContent = apply ? '正在写排序名…' : '正在统计…'; }
 
-            // 先整份保存（含刚才勾的开关与治理范围），再跑；旧版只 saveScope，
+            // 先整份保存（含刚才勾的开关与媒体库范围），再跑；旧版只 saveScope，
             // 导致「覆盖已有排序名」这类开关根本没用上
             save(true).then(function () {
                 if (!apply) {

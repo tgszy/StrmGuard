@@ -322,7 +322,7 @@
 
         <div class="sg-lead">
             STRM Guard：给「小雅 / CD2 生成的 .strm 网盘库」做统一治理的 Emby 插件。
-            这一页是总开关、入库节奏、治理范围与代理。改完点本页底部「保存插件配置」。
+            这一页是总开关、入库节奏、媒体库范围与代理。改完点本页底部「保存插件配置」。
         </div>
 
         <div class="sg-sec">
@@ -381,16 +381,16 @@
         </div>
 
         <div class="sg-sec">
-            <h3>治理范围（媒体库勾选）</h3>
+            <h3>媒体库范围</h3>
             <div class="sg-hint">
                 入库 / 探测 / 刮削 / 字幕 / 补图 / 多版本合并，以及「媒体库设置」页的批量写入，
                 <b>全部只处理这里勾选的库</b>。一个都不勾 = 全部库（含以后新增的）。
                 与「媒体库设置」页的勾选是同一份数据，改哪边都会同步。
             </div>
             <div class="sg-field sg-wide">
-                <label class="sg-label" for="sgLibPickerBtn">治理范围（多选下拉）</label>
+                <label class="sg-label" for="sgLibPickerBtn">媒体库范围（多选下拉）</label>
                 <div class="sg-ms" id="sgLibPicker">
-                    <button type="button" class="sg-ms-btn" id="sgLibPickerBtn" data-ms-toggle aria-expanded="false">
+                    <button type="button" class="sg-ms-btn" id="sgLibPickerBtn" data-ms-toggle="sgLibPicker" aria-expanded="false">
                         <span class="sg-ms-text" id="sgLibPickerText">全部媒体库（未限制）</span>
                         <span class="sg-ms-caret">▾</span>
                     </button>
@@ -861,7 +861,7 @@
             <h3>抓取器顺序（Emby 库级 MetadataFetchers）</h3>
             <div class="sg-hint">
                 拖动就是调整 Emby 自己的抓取器优先级，写回时会同时改 <code>MetadataFetchers</code> 与 <code>MetadataFetcherOrder</code>。
-                作用对象是治理范围内的同类库。<br />
+                作用对象是媒体库范围内的同类库。<br />
                 <b>0.1.29 起这里列的是「这台 Emby 上所有抓取器」，不只是已启用的</b>——所以新装的插件（比如豆瓣 Douban）点「重新读取」就能看到。
                 勾上=启用并参与排序，取消勾选=从库里禁用。
             </div>
@@ -1129,7 +1129,7 @@
     <div class="sg-panel" id="sgPanel-library">
 
         <div class="sg-lead">
-            这一页是所有媒体库的当前状态与批量改写入口。<b>勾选 = 治理范围</b>，与首页那份是同一份数据，
+            这一页是所有媒体库的当前状态与批量改写入口。<b>勾选 = 媒体库范围</b>，与首页那份是同一份数据，
             至少要保留一个库；想改成「全部库」回首页点「全选」。
         </div>
 
@@ -1156,7 +1156,7 @@
                 </table>
             </div>
             <div class="sg-hint">
-                勾选框与首页「治理范围」下拉实时同步。<b>「可写=只读」的库</b>在当前 Emby 上不支持批量写入（读不到
+                勾选框与首页「媒体库范围」下拉实时同步。<b>「可写=只读」的库</b>在当前 Emby 上不支持批量写入（读不到
                 <code>CollectionFolder</code> 或 <code>UpdateLibraryOptions</code>），批量更新会自动跳过它们，不会误改也别指望能改。
             </div>
         </div>
@@ -1165,7 +1165,7 @@
             <h3>批量设置（媒体库自身的选项都在这一块）</h3>
             <div class="sg-hint">
                 写回走 Emby 自己的库配置 API，不直接改 options.xml。每一项都能单独选「不改」，只有选了值的才会写。
-                作用对象是首页「治理范围」勾的那几个库，<b>只读库自动跳过</b>。
+                作用对象是首页「媒体库范围」勾的那几个库，<b>只读库自动跳过</b>。
             </div>
 
             <div class="sg-field">
@@ -1256,7 +1256,7 @@
                 1…最大集号之间缺哪几集，只看断档，不联网、也不猜 TMDB 总集数（网盘 strm 断档通常就是网盘那边少文件）。
             </div>
             <div class="sg-field sg-wide">
-                <label class="sg-label">参与查询的媒体库（可多选；默认不带 = 用首页治理范围）</label>
+                <label class="sg-label">参与查询的媒体库（可多选；默认不带 = 用首页媒体库范围）</label>
                 <div class="sg-checks" id="sgMissingLibs"><span class="sg-hint">读取中…</span></div>
             </div>
             <div class="sg-toolbar">
@@ -1375,7 +1375,7 @@
                 <div class="sg-hint">同一集的多版本同样按 tmdbid 归并；不同集不会互相合并。</div>
             </div>
             <div class="sg-toolbar">
-                <button type="button" class="sg-btn secondary" id="sgMvApply">应用到治理范围内的库</button>
+                <button type="button" class="sg-btn secondary" id="sgMvApply">应用到媒体库范围内的库</button>
             </div>
             <div id="sgMvResult" class="sg-status"></div>
         </div>
@@ -1397,7 +1397,7 @@
             </div>
             <div class="sg-toolbar">
                 <button type="button" class="sg-btn secondary" id="sgPinyinPreview">预览要改哪些（不写库）</button>
-                <button type="button" class="sg-btn" id="sgPinyinApply">应用到治理范围内的电影 / 剧集</button>
+                <button type="button" class="sg-btn" id="sgPinyinApply">应用到媒体库范围内的电影 / 剧集</button>
             </div>
             <div id="sgPinyinResult" class="sg-status"></div>
         </div>
