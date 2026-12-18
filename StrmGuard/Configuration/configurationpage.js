@@ -281,13 +281,66 @@ define([], function () {
             });
         }
 
+        // 0.1.29 关键修复：Emby 4.10 的 ApiClient.ajax 在某些版本里 resolve 的不是 body，
+        // 而是 jqXHR / Response（带 status:200，没有我们的字段），结果所有 POST 都读不到数据：
+        // 代理测试显示「HTTP 200 没走代理」、抓取器保存没反馈、应用到内置抓取器「没有返回信息」——
+        // 全是这一个根因。这里改成自己发 fetch 并显式取 text 再 parse，绕开包装层。
+        function parseBody(txt, code) {
+            var s = (txt || '').trim();
+            if (!s) { return null; }
+            try { return JSON.parse(s); } catch (e) { return { status: code || 0, message: s.substring(0, 300) }; }
+        }
+
+        function unwrapResult(r, code) {
+            if (r === null || r === undefined) { return null; }
+            if (typeof r === 'string') { return parseBody(r, code); }
+            if (typeof r !== 'object') { return r; }
+            if (r.responseJSON) { return r.responseJSON; }                       // jqXHR 已解析
+            if (typeof r.responseText === 'string' && r.responseText) {          // jqXHR 未解析
+                return parseBody(r.responseText, r.status);
+            }
+            if (typeof r.text === 'function') {                                  // fetch Response
+                return r.text().then(function (t) { return parseBody(t, r.status); });
+            }
+            return r;
+        }
+
         function serverPost(path, body) {
+            var url = ApiClient.getUrl(path);
+            var payload = JSON.stringify(body || {});
+
+            var token = '';
+            try { token = ApiClient.accessToken ? (ApiClient.accessToken() || '') : ''; } catch (e) { token = ''; }
+
+            // 拿不到 token 就别硬发 fetch（会 401），退回 Emby 自己的 ajax（它会自动补 token）
+            if (typeof window.fetch === 'function' && token) {
+                var headers = { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Emby-Token': token };
+
+                return fetch(url, {
+                    method: 'POST',
+                    headers: headers,
+                    body: payload,
+                    credentials: 'same-origin'
+                }).then(function (res) {
+                    return res.text().then(function (txt) {
+                        if (!res.ok) {
+                            var parsed = parseBody(txt, res.status);
+                            var msg = (parsed && parsed.message) ? parsed.message : ('HTTP ' + res.status);
+                            var err = new Error(msg);
+                            err.status = res.status;
+                            throw err;
+                        }
+                        return parseBody(txt, res.status);
+                    });
+                });
+            }
+
             return ApiClient.ajax({
                 type: 'POST',
-                url: ApiClient.getUrl(path),
-                data: JSON.stringify(body || {}),
+                url: url,
+                data: payload,
                 contentType: 'application/json'
-            });
+            }).then(function (r) { return unwrapResult(r, 0); });
         }
 
         var healthBtn = $id('sgHealthBtn');
@@ -1021,7 +1074,11 @@ define([], function () {
                         tail.push('没走代理');
                     }
                     if (d && d.message) { tail.push(d.message); }
-                    else if (!ok) { tail.push('后端没给原因，查 Emby 日志'); }
+                    else if (!ok) {
+                        var raw = '';
+                        try { raw = JSON.stringify(d); } catch (e0) { raw = String(d); }
+                        tail.push('后端没给原因，原始返回 ' + ((raw || '空').substring(0, 160)));
+                    }
                     out.textContent = head + '，延迟 ' + ms + ' ms（' + tail.join('，') + '）';
                     out.style.color = ok ? '#5fbf7f' : '#e06b6b';
                 }
