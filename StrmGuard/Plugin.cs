@@ -78,7 +78,16 @@ namespace StrmGuard
                     MenuSection = "advanced",
                     MenuIcon = "video_settings"
                 },
-                // 页面脚本：HTML 里 data-controller="__plugin/strmguardpagejs" 指向这里
+                // 页面脚本：HTML 里 data-controller="__plugin/strmguardpagejs2" 指向这里。
+                // 两个名字都注册是为了兼容：Emby 用「插件版本号」当 js 的 cache buster，0.1.30 定版不升版本号，
+                // 老浏览器里缓存的旧 HTML 仍在请求 strmguardpagejs，只留新名会 404 白屏；新 HTML 则走 js2 取新脚本。
+                new PluginPageInfo
+                {
+                    Name = "strmguardpagejs2",
+                    DisplayName = "STRM Guard",
+                    EmbeddedResourcePath = ns + ".Configuration.configurationpage.js",
+                    IsMainConfigPage = false
+                },
                 new PluginPageInfo
                 {
                     Name = "strmguardpagejs",

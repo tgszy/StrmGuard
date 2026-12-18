@@ -176,6 +176,27 @@ namespace StrmGuard
         /// <summary>本地已有 NFO 的条目直接跳过，不重复刮（换库/搬目录后也不会整库重刮）。</summary>
         public bool ScrapeSkipLocalNfo { get; set; } = true;
 
+        /// <summary>
+        /// 剧集重刮退避（小时）。范围里勾了「无海报」但它上次刮过又确实没图时，
+        /// 隔这么久再试一次，避免每轮都去撞同一个不存在的图；0 = 不重试。
+        /// </summary>
+        public int ScrapeSeriesRetryHours { get; set; } = 6;
+
+        /// <summary>
+        /// TMDB 剧集组（episode group）识别。开启后，按「标准季集」查不到的单集会退回剧集组，
+        /// 按组内绝对集号匹配 —— 动漫分割季、跨季连续编号（第 13 集其实是 S02E01）靠这个才对得上。
+        /// </summary>
+        public bool EnableEpisodeGroup { get; set; } = false;
+
+        /// <summary>
+        /// 剧集组类型：1=首播顺序 2=绝对顺序（默认，动漫最常用）3=DVD 4=数字 5=故事线 6=制作 7=电视。
+        /// 找不到该类型时自动退到该剧的第一个剧集组。
+        /// </summary>
+        public int EpisodeGroupType { get; set; } = 2;
+
+        /// <summary>指定剧集组 id（留空 = 按 <see cref="EpisodeGroupType"/> 自动挑）。</summary>
+        public string EpisodeGroupId { get; set; } = "";
+
         // ───────────── 多源刮削（v0.3）─────────────
         /// <summary>豆瓣：补中文简介/评分（无官方 API，走站点公开端点，可能偶发失败）。</summary>
         public bool EnableDouban { get; set; } = false;

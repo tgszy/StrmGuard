@@ -55,21 +55,21 @@ define([], function () {
             'EnableMediaInfoCache', 'MediaInfoRestoreBeforeProbe', 'EnableMultiVersion', 'MultiVersionDryRun',
             'MultiVersionRenameCompanions', 'EnablePosterFill', 'PauseOnPlayback', 'EnableMaintenance',
             'EnableDouban', 'DoubanFetchDetail', 'EnableOmdb', 'EnableFanart', 'PreferFanartBackdrop',
-            'WriteClearlogo', 'OutboundProxyEnabled', 'ScrapeSkipLocalNfo',
+            'WriteClearlogo', 'OutboundProxyEnabled', 'ScrapeSkipLocalNfo', 'EnableEpisodeGroup',
             'TmdbKeyPoolEnabled', 'OpenSubtitlesKeyPoolEnabled', 'FanartKeyPoolEnabled', 'OmdbKeyPoolEnabled',
             'DoubanIdentityPoolEnabled', 'DoubanOnlyWhenMissing',
             'EnablePinyinSort', 'PinyinSortOverwrite'];
         var numberFields = ['InventoryBatchSize', 'InventoryBatchDelayMs', 'PerHostRequestsPerMinute',
             'StrictHostRequestsPerMinute', 'PerHostConcurrency', 'RequestTimeoutMs', 'BreakerFailureThreshold',
             'BreakerCooldownSeconds', 'QuietHoursStartHour', 'QuietHoursEndHour', 'ProbePerMinute',
-            'ProbeMaxPerRun', 'ProbeTimeoutSeconds', 'ProbeRetryHours', 'ScrapePerMinute', 'ScrapeConcurrency', 'ScrapeMaxPerRun', 'ScrapeSeriesPerRun', 'SubtitlePerMinute', 'MediaInfoCachePerRun', 'PosterFillPerRun',
+            'ProbeMaxPerRun', 'ProbeTimeoutSeconds', 'ProbeRetryHours', 'ScrapePerMinute', 'ScrapeConcurrency', 'ScrapeMaxPerRun', 'ScrapeSeriesPerRun', 'ScrapeSeriesRetryHours', 'EpisodeGroupType', 'SubtitlePerMinute', 'MediaInfoCachePerRun', 'PosterFillPerRun',
             'DoubanPerMinute'];
         var textFields = ['StrmRoots', 'ExcludeFolders', 'StrictHosts', 'TmdbApiKey', 'TmdbLanguage',
             'TmdbFallbackLanguage', 'PosterSize', 'BackdropSize', 'OpenSubtitlesApiKey',
             'OpenSubtitlesUsername', 'OpenSubtitlesPassword', 'SubtitleLanguages',
             'OmdbApiKey', 'FanartApiKey', 'TmdbApiBase', 'TmdbImageBase', 'OutboundProxyUrl', 'OutboundProxyMode', 'OutboundProxyHosts', 'MultiVersionMode', 'ProbeToolPath',
             'TmdbApiKeys', 'OpenSubtitlesApiKeys', 'FanartApiKeys', 'OmdbApiKeys',
-            'ScrapeSeriesScopes', 'ScrapeLanguages', 'DoubanCookies'];
+            'ScrapeSeriesScopes', 'ScrapeLanguages', 'DoubanCookies', 'EpisodeGroupId'];
 
         // 剧集刮削范围 / 语言：勾选顺序即优先级，最终存成逗号串（0.1.23）
         var langOrder = [];
@@ -580,19 +580,19 @@ define([], function () {
         function commitScope() {
             var total = sgLibraries.length;
             var ids = readCheckedIds();
+            var emptied = (total > 0 && ids.length === 0);
 
-            // 「至少要留一个库」：空范围在服务端语义上是「全部库」，所以「取消最后一个勾选」不等于「什么都不管」，
-            // 反而会把范围放大到全库。这里直接拦住，并把刚取消的那个勾回去。
-            if (total > 0 && ids.length === 0) {
-                applyModelToChecks();
-                libHint('最后一个库不能取消：空选择在服务端等于「全部库」。想只留一个库，请取消另一个；想放开成全部库，请点「全选」。');
-                return;
-            }
-
+            // 0.1.30 修：不再拦「取消最后一个库」。
+            // 空范围在服务端等于「全部库」，所以取消到 0 个就等于全选 —— 行为照旧，但允许点，
+            // 只把结果说清楚，别让勾选框「点了没反应」。
             var normalized = (total === 0 || ids.length === 0 || ids.length === total) ? [] : ids;
             sgScope = normalized;
             applyModelToChecks();
             renderLibTargetLine();
+
+            if (emptied) {
+                libHint('已取消全部勾选：空范围在服务端等于「全部库」，所以已恢复为全部库。');
+            }
 
             if (scopeTimer) { clearTimeout(scopeTimer); }
             scopeTimer = setTimeout(function () {

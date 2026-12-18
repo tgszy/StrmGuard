@@ -159,6 +159,35 @@ namespace StrmGuard.Scrape
             return SafeDeserialize<TmdbEpisode>(body);
         }
 
+        /// <summary>
+        /// 剧集组列表（/tv/{id}/episode_groups）。
+        /// 动漫的「分割季 / 跨季连续编号」在标准 /season/{s}/episode/{e} 上对不上，
+        /// 必须靠剧集组按「绝对集号」重新映射。
+        /// </summary>
+        public async Task<List<TmdbEpisodeGroupRef>> GetEpisodeGroupsAsync(int tvId, CancellationToken cancellationToken)
+        {
+            var url = BaseUrl + "/tv/" + tvId + "/episode_groups?api_key={key}";
+            var body = await GetStringAsync(url, cancellationToken).ConfigureAwait(false);
+            var wrapper = SafeDeserialize<TmdbEpisodeGroupsResult>(body);
+            return wrapper == null || wrapper.results == null
+                ? new List<TmdbEpisodeGroupRef>()
+                : wrapper.results;
+        }
+
+        /// <summary>剧集组详情：groups[].episodes[] 是完整集清单（含集名/简介/剧照）。</summary>
+        public async Task<TmdbEpisodeGroup> GetEpisodeGroupAsync(string groupId, string language, CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(groupId))
+            {
+                return null;
+            }
+
+            var url = BaseUrl + "/tv/episode_group/" + Uri.EscapeDataString(groupId.Trim()) +
+                "?api_key={key}&language=" + Uri.EscapeDataString(language ?? "zh-CN");
+            var body = await GetStringAsync(url, cancellationToken).ConfigureAwait(false);
+            return SafeDeserialize<TmdbEpisodeGroup>(body);
+        }
+
         private sealed class Fetched
         {
             public string Body;
@@ -429,5 +458,37 @@ namespace StrmGuard.Scrape
         public double vote_average { get; set; }
         public string still_path { get; set; }
         public TmdbCredits credits { get; set; }
+    }
+
+    /// <summary>/tv/{id}/episode_groups 的返回体。</summary>
+    public class TmdbEpisodeGroupsResult
+    {
+        public int id { get; set; }
+        public List<TmdbEpisodeGroupRef> results { get; set; }
+    }
+
+    /// <summary>剧集组摘要（type：1 首播顺序 / 2 绝对顺序 / 3 DVD / 4 数字 / 5 故事线 / 6 制作 / 7 电视）。</summary>
+    public class TmdbEpisodeGroupRef
+    {
+        public string id { get; set; }
+        public string name { get; set; }
+        public int type { get; set; }
+        public int group_count { get; set; }
+        public int episode_count { get; set; }
+    }
+
+    /// <summary>/tv/episode_group/{id} 的返回体。</summary>
+    public class TmdbEpisodeGroup
+    {
+        public string id { get; set; }
+        public string name { get; set; }
+        public int type { get; set; }
+        public List<TmdbEpisodeGroupGroup> groups { get; set; }
+    }
+
+    public class TmdbEpisodeGroupGroup
+    {
+        public int order { get; set; }
+        public List<TmdbEpisode> episodes { get; set; }
     }
 }

@@ -363,6 +363,15 @@ namespace StrmGuard.Scrape
 
         public static string BuildEpisodeNfo(string seriesTitle, int? year, TmdbEpisode episode)
         {
+            return BuildEpisodeNfo(seriesTitle, year, episode, null, null);
+        }
+
+        /// <summary>
+        /// 单集 NFO。<paramref name="thumb"/> 是剧照（相对同目录的文件名或 http 地址）。
+        /// 0.1.30 补：以前完全不写 &lt;thumb&gt;，Emby 详情页的单集剧照永远是空的。
+        /// </summary>
+        public static string BuildEpisodeNfo(string seriesTitle, int? year, TmdbEpisode episode, string thumb, string episodeTitle)
+        {
             var sb = new StringBuilder();
             var settings = new XmlWriterSettings
             {
@@ -376,7 +385,10 @@ namespace StrmGuard.Scrape
                 writer.WriteStartDocument();
                 writer.WriteStartElement("episodedetails");
 
-                WriteElement(writer, "title", episode == null ? "" : episode.name);
+                var title = string.IsNullOrWhiteSpace(episodeTitle)
+                    ? (episode == null ? "" : episode.name)
+                    : episodeTitle;
+                WriteElement(writer, "title", title);
                 WriteElement(writer, "showtitle", seriesTitle);
                 WriteElement(writer, "season", episode == null
                     ? ""
@@ -387,6 +399,7 @@ namespace StrmGuard.Scrape
                 WriteElement(writer, "plot", episode == null ? "" : episode.overview);
                 WriteElement(writer, "aired", episode == null ? "" : episode.air_date);
                 WriteElement(writer, "year", year.HasValue ? year.Value.ToString(CultureInfo.InvariantCulture) : "");
+                WriteElement(writer, "thumb", thumb);
 
                 if (episode != null && episode.runtime.HasValue)
                 {

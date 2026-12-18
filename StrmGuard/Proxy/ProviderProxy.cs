@@ -142,24 +142,27 @@ namespace StrmGuard.Proxy
                         return;
                     }
 
-                    var patched = 0;
+                    var patched = new HashSet<object>();
                     var seen = 0;
 
                     // ── 1. 容器导出
                     if (host != null)
                     {
-                        seen += PatchExports(host, ref patched);
+                        seen += PatchExports(host, patched);
                     }
 
                     // ── 2. ProviderManager 里真正干活的实例
                     if (providerManager != null)
                     {
-                        seen += PatchManager(providerManager, ref patched);
+                        seen += PatchManager(providerManager, patched);
                     }
 
-                    _patched = patched;
+                    // 同一批实例既在容器导出里、也在 ProviderManager 集合里，EMBY 的 DI 还会给两处各解析一份实例，
+                    // 所以按「抓取器类型」去重计数 —— 用户看到的是「覆盖了 13 个抓取器」，不是 26 个实例
+                    var distinctCount = patched.Select(p => p.GetType().Name).Distinct().Count();
+                    _patched = distinctCount;
                     _lastTicks = DateTime.UtcNow.Ticks;
-                    _lastMessage = string.Format("作用范围已覆盖 {0} 个内置抓取器（扫描 {1} 个，{2}）", patched, seen, reason);
+                    _lastMessage = string.Format("作用范围已覆盖 {0} 个内置抓取器（扫描 {1} 个，{2}）", distinctCount, seen, reason);
                     LogInfo("STRM Guard: " + _lastMessage);
                 }
                 catch (Exception ex)
@@ -176,7 +179,7 @@ namespace StrmGuard.Proxy
             Apply(host, providerManager, logger, reason);
         }
 
-        private static int PatchExports(IApplicationHost host, ref int patched)
+        private static int PatchExports(IApplicationHost host, HashSet<object> patched)
         {
             var count = 0;
             try
@@ -184,7 +187,7 @@ namespace StrmGuard.Proxy
                 foreach (var provider in host.GetExports<IMetadataProvider>().Cast<object>())
                 {
                     count++;
-                    if (TryPatch(provider)) patched++;
+                    TryPatch(provider, patched);
                 }
             }
             catch (Exception ex)
@@ -197,7 +200,7 @@ namespace StrmGuard.Proxy
                 foreach (var provider in host.GetExports<IImageProvider>().Cast<object>())
                 {
                     count++;
-                    if (TryPatch(provider)) patched++;
+                    TryPatch(provider, patched);
                 }
             }
             catch (Exception ex)
@@ -208,7 +211,7 @@ namespace StrmGuard.Proxy
             return count;
         }
 
-        private static int PatchManager(IProviderManager manager, ref int patched)
+        private static int PatchManager(IProviderManager manager, HashSet<object> patched)
         {
             var count = 0;
             try
@@ -221,8 +224,8 @@ namespace StrmGuard.Proxy
                 var imageProperty = type.GetProperty("ImageProviders",
                     BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
 
-                count += PatchCollection(metadataField == null ? null : metadataField.GetValue(manager), ref patched);
-                count += PatchCollection(imageProperty == null ? null : imageProperty.GetValue(manager), ref patched);
+                count += PatchCollection(metadataField == null ? null : metadataField.GetValue(manager), patched);
+                count += PatchCollection(imageProperty == null ? null : imageProperty.GetValue(manager), patched);
             }
             catch (Exception ex)
             {
@@ -232,7 +235,7 @@ namespace StrmGuard.Proxy
             return count;
         }
 
-        private static int PatchCollection(object providers, ref int patched)
+        private static int PatchCollection(object providers, HashSet<object> patched)
         {
             if (providers == null)
             {
@@ -247,7 +250,7 @@ namespace StrmGuard.Proxy
                 for (var i = 0; i < array.Length; i++)
                 {
                     count++;
-                    if (TryPatch(array.GetValue(i))) patched++;
+                    TryPatch(array.GetValue(i), patched);
                 }
 
                 return count;
@@ -259,14 +262,14 @@ namespace StrmGuard.Proxy
                 for (var i = 0; i < list.Count; i++)
                 {
                     count++;
-                    if (TryPatch(list[i])) patched++;
+                    TryPatch(list[i], patched);
                 }
             }
 
             return count;
         }
 
-        private static bool TryPatch(object provider)
+        private static bool TryPatch(object provider, HashSet<object> patched)
         {
             if (provider == null || !IsExternalProvider(provider))
             {
@@ -280,13 +283,28 @@ namespace StrmGuard.Proxy
             }
 
             var current = field.GetValue(provider) as IHttpClient;
-            if (current == null || IsWrapped(current))
+            if (current == null)
             {
                 return false;
             }
 
+            // 0.1.30：已经是我们包的实例 —— 也算「已覆盖」。
+            // 以前这里返回 false，用户第二次点「应用」看到「覆盖 0 个」，以为代理失效了。
+            if (IsWrapped(current))
+            {
+                lock (patched)
+                {
+                    patched.Add(provider);
+                }
+                return true;
+            }
+
             field.SetValue(provider, new HttpClientProxy(current));
             Originals[provider] = current;
+            lock (patched)
+            {
+                patched.Add(provider);
+            }
             return true;
         }
 
@@ -533,11 +551,17 @@ namespace StrmGuard.Proxy
                     }
 
                     var timeoutMs = options.TimeoutMs > 0 ? options.TimeoutMs : 30000;
-                    using (var timeoutCts = new CancellationTokenSource(timeoutMs))
-                    using (var response = await client
-                        .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token)
-                        .ConfigureAwait(false))
+
+                    // 0.1.30：把调用方的 CancellationToken 串进来（以前自建 CTS 完全无视取消，
+                    // 任务被停止时请求还在跑；超时也只靠固定值）
+                    using (var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(options.CancellationToken))
                     {
+                        timeoutCts.CancelAfter(timeoutMs);
+
+                        using (var response = await client
+                            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token)
+                            .ConfigureAwait(false))
+                        {
                         var buffer = new MemoryStream();
                         using (var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
                         {
@@ -581,6 +605,7 @@ namespace StrmGuard.Proxy
                         }
 
                         return result;
+                        }
                     }
                 }
             }

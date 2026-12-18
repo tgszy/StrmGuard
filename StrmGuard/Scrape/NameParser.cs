@@ -127,6 +127,30 @@ namespace StrmGuard.Scrape
                         parsed.Episode = ToInt(cn.Groups[1].Value);
                         working = working.Substring(0, cn.Index);
                     }
+                    else
+                    {
+                        // 0.1.30：发布组命名集号还有两种常见写法，以前全丢了
+                        //   [GM-Team][名侦探柯南][1200][1080P][HEVC]  → 1200 是集号（纯数字方括号，取最大的）
+                        //   某某剧 - 12                                  → 尾部短横线后是集号
+                        var bracketEpisode = PickBracketNumber(working);
+                        if (bracketEpisode.HasValue)
+                        {
+                            parsed.IsEpisode = true;
+                            parsed.Season = 1;
+                            parsed.Episode = bracketEpisode.Value;
+                        }
+                        else
+                        {
+                            var tailNumber = Regex.Match(working, @"(?<![A-Za-z0-9])[-–—]\s*(\d{1,4})\s*$");
+                            if (tailNumber.Success)
+                            {
+                                parsed.IsEpisode = true;
+                                parsed.Season = 1;
+                                parsed.Episode = ToInt(tailNumber.Groups[1].Value);
+                                working = working.Substring(0, tailNumber.Index);
+                            }
+                        }
+                    }
                 }
             }
 
@@ -164,6 +188,14 @@ namespace StrmGuard.Scrape
 
             if (working.Length == 0)
             {
+                // 0.1.30：《1917》《2012》《2046》《1994》这类片名就是年份。
+                // 年份 token 被抹干净后没剩东西，就把第一个年份 token 还给片名（Year 仍取最后一个）。
+                if (years.Count > 0)
+                {
+                    parsed.Title = years[0].Value;
+                    return parsed;
+                }
+
                 working = PickBracketName(bracketContents) ?? Cleanup(name);
             }
 
@@ -183,6 +215,40 @@ namespace StrmGuard.Scrape
             result = Regex.Replace(result, @"\s+", " ").Trim();
             result = Regex.Replace(result, @"^[\s\-–—_]+|[\s\-–—_]+$", "");
             return result.Trim();
+        }
+
+        /// <summary>
+        /// 方括号里的纯数字集号：[GM-Team][名侦探柯南][1200][1080P] 里取 1200。
+        /// 多个纯数字方括号时取最大的（集号通常比季号/版本号大）。
+        /// </summary>
+        private static int? PickBracketNumber(string working)
+        {
+            if (string.IsNullOrEmpty(working))
+            {
+                return null;
+            }
+
+            var best = 0;
+            foreach (Match match in Regex.Matches(working, @"[\[【]\s*(\d{1,4})\s*[\]】]"))
+            {
+                int number;
+                if (!int.TryParse(match.Groups[1].Value, out number))
+                {
+                    continue;
+                }
+
+                if (number < 1 || number > 9999)
+                {
+                    continue;
+                }
+
+                if (number > best)
+                {
+                    best = number;
+                }
+            }
+
+            return best > 0 ? (int?)best : null;
         }
 
         private static string PickBracketName(List<string> contents)

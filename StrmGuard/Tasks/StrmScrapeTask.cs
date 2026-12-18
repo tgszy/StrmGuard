@@ -56,6 +56,12 @@ namespace StrmGuard.Tasks
         // 0.1.25：一轮内只打一次「豆瓣熔断」日志。
         private bool _doubanBreakerLogged;
 
+        // 0.1.30：剧集组（绝对集号）映射缓存，按 TMDB 剧集 id 存，一轮内同一部剧只拉一次。
+        private readonly Dictionary<int, List<TmdbEpisode>> _episodeGroupCache =
+            new Dictionary<int, List<TmdbEpisode>>();
+
+        private readonly object _episodeGroupSync = new object();
+
         /// <summary>
         /// 元数据刮削语言：按勾选顺序当优先级。搜索只用第一个；
         /// 详情会按顺序问下去，取第一个有简介（overview 非空）的结果。
@@ -553,27 +559,50 @@ namespace StrmGuard.Tasks
             var scopes = SeriesScopes(cfg);
             var outOfScope = 0;
             var backfilled = 0;
+            var retried = 0;
 
             foreach (var series in all)
             {
-                var rec = stateStore.Get(series.Path);
-                if (rec != null && rec.LastScrapeUtcTicks != 0)
-                {
-                    continue;
-                }
-
-                // 老条目只有 tvshow.nfo、Emby 库里简介是空的：直接把文件里的简介灌回库，不花 TMDB 配额
+                // 老条目只有 tvshow.nfo、Emby 库里简介是空的：先把文件里的简介灌回库，不花 TMDB 配额
                 if (BackfillOverviewFromNfo(series)) { backfilled++; }
 
                 if (scopes.Length == 0) { continue; }
 
+                // 0.1.30 修：判断顺序反过来 —— 「勾什么、缺什么」优先于「刮过就不再刮」。
+                // 旧版只要 rec.LastScrapeUtcTicks != 0 就 continue，于是「上次没搜到 / 上次 TMDB 就没给海报」
+                // 的剧集，之后不管勾多少次「缺海报」都永不重试 —— 媒体库里一张海报都没有就是这么卡出来的。
                 if (!SeriesInScope(series, scopes))
                 {
                     outOfScope++;
                     continue;
                 }
 
+                var rec = stateStore.Get(series.Path);
+                if (rec != null && rec.LastScrapeUtcTicks != 0)
+                {
+                    // 仍然缺 → 按退避时间重试，别每轮都去撞同一个不存在的图；0 = 不重试
+                    var retryHours = cfg.ScrapeSeriesRetryHours;
+                    if (retryHours <= 0)
+                    {
+                        continue;
+                    }
+
+                    var last = new DateTime(rec.LastScrapeUtcTicks, DateTimeKind.Utc);
+                    if (DateTime.UtcNow - last < TimeSpan.FromHours(retryHours))
+                    {
+                        continue;
+                    }
+
+                    retried++;
+                }
+
                 todo.Add(series);
+            }
+
+            if (retried > 0)
+            {
+                _logger.Info("STRM Guard: {0} 部剧之前刮过但仍缺范围内的图/简介，按退避 {1} 小时重试",
+                    retried, cfg.ScrapeSeriesRetryHours);
             }
 
             if (backfilled > 0)
@@ -599,55 +628,98 @@ namespace StrmGuard.Tasks
                 return;
             }
 
-            var cap = cfg.ScrapeSeriesPerRun < 1 ? 150 : cfg.ScrapeSeriesPerRun;
+            var cap = cfg.ScrapeSeriesPerRun < 1 ? 60 : cfg.ScrapeSeriesPerRun;
             var batch = todo.Take(cap).ToList();
             _logger.Info("STRM Guard: 待刮剧集 {0}/{1} 部，本轮 {2} 部", todo.Count, all.Count, batch.Count);
 
-            var perMinute = cfg.ScrapePerMinute < 1 ? 1 : cfg.ScrapePerMinute;
-            var intervalMs = (int)Math.Ceiling(60000.0 / perMinute);
+            // 0.1.30：剧集也并发。以前是串行 + 每条 sleep(60000/ScrapePerMinute)，
+            // 一部剧要「搜索 + 详情 + 两张图」四次往返，60 部剧能干到十几分钟。
+            // 现在配额统一交给 _scrapeGate 的滑动窗口，并发只负责把等待时间叠起来。
             var okCount = 0;
             var done = 0;
-
-            foreach (var series in batch)
+            var riskStop = 0;
+            var concurrency = cfg.ScrapeConcurrency < 1 ? 1 : cfg.ScrapeConcurrency;
+            if (concurrency > 4)
             {
-                if (cancellationToken.IsCancellationRequested)
+                concurrency = 4; // 剧集每次要拉两张图，比电影重，上限收到 4
+            }
+
+            if (concurrency > batch.Count)
+            {
+                concurrency = batch.Count < 1 ? 1 : batch.Count;
+            }
+
+            using (var seats = new SemaphoreSlim(concurrency, concurrency))
+            {
+                var running = new List<Task>();
+
+                foreach (var series in batch)
                 {
-                    break;
+                    if (cancellationToken.IsCancellationRequested || Volatile.Read(ref riskStop) != 0)
+                    {
+                        break;
+                    }
+
+                    await seats.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+                    var current = series;
+                    running.Add(Task.Run(async () =>
+                    {
+                        try
+                        {
+                            if (cancellationToken.IsCancellationRequested || Volatile.Read(ref riskStop) != 0)
+                            {
+                                return;
+                            }
+
+                            await _scrapeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+                            var record = stateStore.GetOrAdd(current.Path);
+                            try
+                            {
+                                if (await ScrapeOneSeriesAsync(client, current, cfg, record, cancellationToken).ConfigureAwait(false))
+                                {
+                                    Interlocked.Increment(ref okCount);
+                                }
+                            }
+                            catch (RiskControlException ex)
+                            {
+                                Interlocked.Exchange(ref riskStop, 1);
+                                _logger.Warn("STRM Guard: 剧集刮削暂停（{0}）", ex.Message);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                Interlocked.Exchange(ref riskStop, 1);
+                            }
+                            catch (Exception ex)
+                            {
+                                record.LastError = ex.Message;
+                                _logger.Warn("STRM Guard: 剧集刮削失败 {0} - {1}", current.Path, ex.Message);
+                            }
+
+                            var handled = Interlocked.Increment(ref done);
+                            stateStore.MarkDirty();
+                            stateStore.SaveIfDue(20000);
+                            progress.Report(100.0 * handled / batch.Count);
+                        }
+                        finally
+                        {
+                            seats.Release();
+                        }
+                    }, cancellationToken));
                 }
 
-                var record = stateStore.GetOrAdd(series.Path);
                 try
                 {
-                    if (await ScrapeOneSeriesAsync(client, series, cfg, record, cancellationToken).ConfigureAwait(false))
-                    {
-                        okCount++;
-                    }
-                }
-                catch (RiskControlException ex)
-                {
-                    _logger.Warn("STRM Guard: 剧集刮削暂停（{0}）", ex.Message);
-                    stateStore.Save();
-                    break;
+                    await Task.WhenAll(running).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
-                    break;
                 }
-                catch (Exception ex)
-                {
-                    record.LastError = ex.Message;
-                    _logger.Warn("STRM Guard: 剧集刮削失败 {0} - {1}", series.Path, ex.Message);
-                }
-
-                stateStore.MarkDirty();
-                done++;
-                stateStore.SaveIfDue(20000);
-                progress.Report(100.0 * done / batch.Count);
-                await Task.Delay(intervalMs, cancellationToken).ConfigureAwait(false);
             }
 
             stateStore.Save();
-            _logger.Info("STRM Guard: 剧集刮削结束，成功 {0}/{1} 部", okCount, done);
+            _logger.Info("STRM Guard: 剧集刮削结束，成功 {0}/{1} 部（并发 {2}）", okCount, done, concurrency);
         }
 
         private async Task<bool> ScrapeOneSeriesAsync(
@@ -716,6 +788,181 @@ namespace StrmGuard.Tasks
             }
 
             return await WriteSeriesAsync(series, tv, cfg, record, cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// 先按标准季集查；查不到、或回来没简介时，若开了剧集组就按「绝对集号」在组内再找一次。
+        /// 动漫的分割季（第 13 集 = S02E01）、单季超长番（1200 集）都靠这一步。
+        /// </summary>
+        private async Task<TmdbEpisode> GetEpisodeWithGroupAsync(
+            TmdbClient client,
+            int showId,
+            int season,
+            int episode,
+            PluginConfiguration cfg,
+            CancellationToken cancellationToken)
+        {
+            TmdbEpisode standard = null;
+            try
+            {
+                standard = await client.GetEpisodeAsync(showId, season, episode, Lang(cfg), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.Debug("STRM Guard: 标准季集查询失败 S{0}E{1} - {2}", season, episode, ex.Message);
+            }
+
+            if (standard != null && !string.IsNullOrWhiteSpace(standard.overview))
+            {
+                return standard;
+            }
+
+            if (cfg.EnableEpisodeGroup != true)
+            {
+                return standard;
+            }
+
+            var flat = await GetFlatGroupEpisodesAsync(client, showId, cfg, cancellationToken).ConfigureAwait(false);
+            if (flat == null || flat.Count == 0)
+            {
+                return standard;
+            }
+
+            // 绝对集号：单季（season<=1）时就是解析出来的集号；
+            // 多季时按「本季之前的集数 + 本集号」估，估不出来就用集号本身。
+            TmdbEpisode byAbsolute = null;
+            if (episode >= 1 && episode <= flat.Count)
+            {
+                byAbsolute = flat[episode - 1];
+            }
+
+            if (byAbsolute == null)
+            {
+                return standard;
+            }
+
+            if (standard == null)
+            {
+                _logger.Debug("STRM Guard: 剧集组命中 {0}（绝对第 {1} 集 → S{2}E{3}）",
+                    showId, episode, byAbsolute.season_number, byAbsolute.episode_number);
+                return byAbsolute;
+            }
+
+            // 标准结果在、但没简介：组里有就用组的（集号仍取标准结果，避免写错季集）
+            if (string.IsNullOrWhiteSpace(standard.overview) && !string.IsNullOrWhiteSpace(byAbsolute.overview))
+            {
+                byAbsolute.season_number = standard.season_number;
+                byAbsolute.episode_number = standard.episode_number;
+                return byAbsolute;
+            }
+
+            return standard;
+        }
+
+        /// <summary>把某部剧的剧集组拍平成一个按播出顺序排列的集列表（一轮内缓存）。</summary>
+        private async Task<List<TmdbEpisode>> GetFlatGroupEpisodesAsync(
+            TmdbClient client,
+            int showId,
+            PluginConfiguration cfg,
+            CancellationToken cancellationToken)
+        {
+            lock (_episodeGroupSync)
+            {
+                List<TmdbEpisode> cached;
+                if (_episodeGroupCache.TryGetValue(showId, out cached))
+                {
+                    return cached;
+                }
+            }
+
+            List<TmdbEpisode> flat = null;
+            try
+            {
+                var refs = await client.GetEpisodeGroupsAsync(showId, cancellationToken).ConfigureAwait(false);
+                TmdbEpisodeGroupRef pick = null;
+
+                var wanted = (cfg.EpisodeGroupId ?? "").Trim();
+                if (wanted.Length > 0 && refs != null)
+                {
+                    pick = refs.FirstOrDefault(r => string.Equals(r.id, wanted, StringComparison.OrdinalIgnoreCase));
+                }
+
+                if (pick == null && refs != null && refs.Count > 0)
+                {
+                    pick = refs.FirstOrDefault(r => r.type == cfg.EpisodeGroupType) ?? refs[0];
+                }
+
+                if (pick != null)
+                {
+                    var group = await client.GetEpisodeGroupAsync(pick.id, Lang(cfg), cancellationToken)
+                        .ConfigureAwait(false);
+
+                    if (group != null && group.groups != null)
+                    {
+                        flat = group.groups
+                            .OrderBy(g => g.order)
+                            .Where(g => g != null && g.episodes != null)
+                            .SelectMany(g => g.episodes)
+                            .Where(e => e != null)
+                            .ToList();
+
+                        _logger.Debug("STRM Guard: 剧集组 {0}（{1}，type={2}）共 {3} 集",
+                            pick.name, pick.id, pick.type, flat.Count);
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.Debug("STRM Guard: 剧集组查询失败 {0} - {1}", showId, ex.Message);
+            }
+
+            lock (_episodeGroupSync)
+            {
+                _episodeGroupCache[showId] = flat ?? new List<TmdbEpisode>();
+                return _episodeGroupCache[showId];
+            }
+        }
+
+        /// <summary>把剧照记进 Emby 库（只写文件不登记的话，详情页仍然看不到单集剧照）。</summary>
+        private void AttachEpisodeThumb(BaseItem item, string stillPath)
+        {
+            if (item == null || _itemRepository == null || item.InternalId <= 0 || string.IsNullOrWhiteSpace(stillPath))
+            {
+                return;
+            }
+
+            try
+            {
+                var images = new List<ItemImageInfo>(item.ImageInfos ?? new ItemImageInfo[0]);
+                if (images.Any(i => i != null && i.Type == ImageType.Thumb))
+                {
+                    return;
+                }
+
+                images.Add(new ItemImageInfo
+                {
+                    Path = stillPath,
+                    Type = ImageType.Thumb,
+                    DateModified = DateTimeOffset.UtcNow
+                });
+
+                _itemRepository.SaveImages(item.InternalId, images.ToArray());
+                item.ImageInfos = images.ToArray();
+                item.UpdateToRepository(ItemUpdateType.ImageUpdate);
+            }
+            catch (Exception ex)
+            {
+                _logger.Debug("STRM Guard: 单集剧照登记失败 {0} - {1}", item.Path, ex.Message);
+            }
         }
 
         /// <summary>把剧集元数据与图写进剧集目录并推进 Emby（按 tmdb-id 命中和按名字搜索命中共用）。</summary>
@@ -1011,8 +1258,11 @@ namespace StrmGuard.Tasks
                 }
 
                 var season = parsed.Season ?? 1;
-                var episode = parsed.Episode ?? 1;
-                var detail = await client.GetEpisodeAsync(showId, season, episode, Lang(cfg), cancellationToken)
+                var episodeNumber = parsed.Episode ?? 1;
+
+                // 0.1.30：标准季集查不到（或回来没简介）时，退回 TMDB 剧集组按「绝对集号」匹配。
+                // 动漫分割季（第 13 集其实是 S02E01）只能靠这个对上。
+                var detail = await GetEpisodeWithGroupAsync(client, showId, season, episodeNumber, cfg, cancellationToken)
                     .ConfigureAwait(false);
 
                 if (detail == null)
@@ -1020,19 +1270,40 @@ namespace StrmGuard.Tasks
                     return false;
                 }
 
-                if (cfg.WriteNfo)
+                int? year = null;
+                if (!string.IsNullOrWhiteSpace(showDate) && showDate.Length >= 4)
                 {
-                    int? year = null;
-                    if (!string.IsNullOrWhiteSpace(showDate) && showDate.Length >= 4)
+                    int y;
+                    if (int.TryParse(showDate.Substring(0, 4), out y))
                     {
-                        int y;
-                        if (int.TryParse(showDate.Substring(0, 4), out y))
+                        year = y;
+                    }
+                }
+
+                // 单集剧照：以前只写 nfo、从不下图，所以「单集剧照」在媒体库里永远是空的
+                string thumbName = null;
+                if (cfg.DownloadImages && !string.IsNullOrWhiteSpace(detail.still_path))
+                {
+                    var epDir = Path.GetDirectoryName(item.Path);
+                    if (!string.IsNullOrEmpty(epDir))
+                    {
+                        var epBase = Path.GetFileNameWithoutExtension(item.Path);
+                        var stillPath = Path.Combine(epDir, epBase + "-thumb.jpg");
+                        var saved = await ArtworkDownloader.SaveAsync(
+                            _httpClient, _logger, TmdbClient.ImageUrl("w300", detail.still_path),
+                            stillPath, cfg.OverwriteExistingPoster, cancellationToken).ConfigureAwait(false);
+
+                        if (saved || File.Exists(stillPath))
                         {
-                            year = y;
+                            thumbName = Path.GetFileName(stillPath);
+                            AttachEpisodeThumb(item, stillPath);
                         }
                     }
+                }
 
-                    var xml = NfoWriter.BuildEpisodeNfo(showTitle, year, detail);
+                if (cfg.WriteNfo)
+                {
+                    var xml = NfoWriter.BuildEpisodeNfo(showTitle, year, detail, thumbName, null);
                     NfoWriter.WriteSiblingNfo(item.Path, xml, cfg.OverwriteExistingNfo, false);
                 }
 
