@@ -90,9 +90,12 @@ namespace StrmGuard
                     DisplayName = "STRM Guard",
                     EmbeddedResourcePath = ns + ".Configuration.configurationpage.html",
                     IsMainConfigPage = true,
-                    // 进左侧边栏主菜单，否则只能从「插件」列表里点进去
+                    // 进左侧边栏主菜单，否则只能从「插件」列表里点进去。
+                    // 这里刻意不设 MenuSection：Emby 的前端只把「没有分组」的插件页收进
+                    // 最后一轮无 section 的收集里，于是落到「高级」组（Plugins / API 密钥之后）。
+                    // 写死 "advanced" 在 4.9 上不显示（4.9 的前端没有这个分组名，会被整体跳过），
+                    // 写 "server" 又会跑到「Emby Server」组，位置和 4.10 不一致。
                     EnableInMainMenu = true,
-                    MenuSection = "advanced",
                     MenuIcon = "video_settings"
                 },
                 // 页面脚本：HTML 里 data-controller="__plugin/strmguardpagejs2" 指向这里。
