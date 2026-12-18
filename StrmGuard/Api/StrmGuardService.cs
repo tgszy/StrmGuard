@@ -810,8 +810,33 @@ namespace StrmGuard.Api
                 url = "https://" + url;
             }
 
-            var proxyUrl = string.IsNullOrWhiteSpace(forced) ? (cfg.OutboundProxyUrl ?? "").Trim() : forced;
-            var direct = string.Equals(proxyUrl, "direct", StringComparison.OrdinalIgnoreCase);
+            var rawProxy = string.IsNullOrWhiteSpace(forced) ? (cfg.OutboundProxyUrl ?? "").Trim() : forced;
+            var direct = string.Equals(rawProxy, "direct", StringComparison.OrdinalIgnoreCase);
+
+            // 0.1.29：先规范化。用户手填「192.168.0.111:20171」少了 http:// 时，
+            // 老版本 new Uri() 会抛 "Invalid URI: The URI scheme is not valid."，
+            // 界面显示「不可用」，看着像代理坏了，其实只是少了个前缀。
+            var proxyError = "";
+            var proxyUrl = "";
+            if (!direct)
+            {
+                proxyUrl = OutboundProxy.Normalize(rawProxy, out proxyError);
+            }
+
+            if (!direct && proxyUrl == null)
+            {
+                return new
+                {
+                    ok = false,
+                    available = false,
+                    url,
+                    proxyUrl = rawProxy,
+                    proxied = false,
+                    status = 0,
+                    elapsedMs = 0,
+                    message = "不可用：" + proxyError
+                };
+            }
 
             if (!direct && string.IsNullOrWhiteSpace(proxyUrl))
             {
@@ -1641,6 +1666,8 @@ namespace StrmGuard.Api
 
             string sample;
             var fetchers = LibraryOptionsService.ReadFetchers(_libraryManager, type, out sample);
+            var available = LibraryOptionsService.AllFetcherNames(_appHost);
+            var imageAvailable = LibraryOptionsService.AllImageFetcherNames(_appHost);
 
             return new
             {
@@ -1648,9 +1675,11 @@ namespace StrmGuard.Api
                 type,
                 sampleLibrary = sample,
                 fetchers,
+                available,
+                imageAvailable,
                 order = fetchers,
                 message = fetchers.Length == 0
-                    ? "没读到抓取器：先给这个类型的库配一次抓取器，或该库还没扫描"
+                    ? ("没读到已启用的抓取器；这台 Emby 上可用的有 " + available.Count + " 个，勾选后保存即可启用")
                     : "样本库：" + sample
             };
         }
@@ -1676,7 +1705,8 @@ namespace StrmGuard.Api
 
             var ids = LibraryScope.ParseIds(Plugin.Settings).ToList();
             var errors = new List<string>();
-            var changes = LibraryOptionsService.ApplyFetcherOrder(_libraryManager, ids, type, order, errors);
+            var known = LibraryOptionsService.AllFetcherNames(_appHost);
+            var changes = LibraryOptionsService.ApplyFetcherOrder(_libraryManager, ids, type, order, known, errors);
 
             foreach (var c in changes) { _logger.Info("STRM Guard: 抓取器排序 - {0}", c); }
             foreach (var e in errors) { _logger.Warn("STRM Guard: 抓取器排序失败 - {0}", e); }

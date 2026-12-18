@@ -134,6 +134,20 @@ namespace StrmGuard
         /// </summary>
         public int ScrapePerMinute { get; set; } = 15;
 
+        /// <summary>
+        /// 同时跑几条刮削（0/负数按 1 = 旧行为）。
+        /// 网盘库推荐 4：瓶颈是「每条两个字段的往返 + 两张图」，并发 4 能把 20 秒/条 压到 4~6 秒/条，
+        /// 总量仍由 ScrapePerMinute 的滑动窗口压住，不会把 TMDB 打出 429。
+        /// 本地盘可以给 6~8；如果网盘开始限速（日志出现 429 / 5xx 增多）就降到 2。
+        /// </summary>
+        public int ScrapeConcurrency { get; set; } = 4;
+
+        /// <summary>
+        /// 豆瓣只在「缺中文简介 / 缺海报」时才查。默认开 = 省配额；
+        /// 关掉 = 每条都问豆瓣（想补齐豆瓣评分时用，慢一倍以上）。
+        /// </summary>
+        public bool DoubanOnlyWhenMissing { get; set; } = true;
+
         /// <summary>每轮最多刮多少条。0/负数按 200 处理；首次全库回填可临时调大（如 800）。</summary>
         public int ScrapeMaxPerRun { get; set; } = 200;             // TMDB 限制约 50 req/s，这里保守
 
@@ -168,6 +182,15 @@ namespace StrmGuard
         /// <summary>是否再抓一次条目页拿评分/评价人数（多一次请求）。</summary>
         public bool DoubanFetchDetail { get; set; } = true;
         public int DoubanPerMinute { get; set; } = 6;              // 豆瓣对高频访问更敏感，比对 TMDB 更保守
+
+        /// <summary>
+        /// 豆瓣「身份池」轮询开关（默认关）。豆瓣没有 API Key，能扩配额的等效做法是多身份轮询：
+        /// 内置 3 个移动 UA；填了 Cookie 就按 Cookie 分组轮流用，撞 403 自动换下一个身份重试一次。
+        /// </summary>
+        public bool DoubanIdentityPoolEnabled { get; set; } = false;
+
+        /// <summary>豆瓣 Cookie，一行一组（如 bid=xxx; dbcl2=yyy）；一行也可以只写 UA。不需要登录就留空。</summary>
+        public string DoubanCookies { get; set; } = "";
         /// <summary>OMDb：补 IMDb 评分/分级/时长。</summary>
         public bool EnableOmdb { get; set; } = false;
         public string OmdbApiKey { get; set; } = "";

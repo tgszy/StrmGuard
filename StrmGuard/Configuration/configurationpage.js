@@ -57,18 +57,19 @@ define([], function () {
             'EnableDouban', 'DoubanFetchDetail', 'EnableOmdb', 'EnableFanart', 'PreferFanartBackdrop',
             'WriteClearlogo', 'OutboundProxyEnabled', 'ScrapeSkipLocalNfo',
             'TmdbKeyPoolEnabled', 'OpenSubtitlesKeyPoolEnabled', 'FanartKeyPoolEnabled', 'OmdbKeyPoolEnabled',
+            'DoubanIdentityPoolEnabled', 'DoubanOnlyWhenMissing',
             'EnablePinyinSort', 'PinyinSortOverwrite'];
         var numberFields = ['InventoryBatchSize', 'InventoryBatchDelayMs', 'PerHostRequestsPerMinute',
             'StrictHostRequestsPerMinute', 'PerHostConcurrency', 'RequestTimeoutMs', 'BreakerFailureThreshold',
             'BreakerCooldownSeconds', 'QuietHoursStartHour', 'QuietHoursEndHour', 'ProbePerMinute',
-            'ProbeMaxPerRun', 'ProbeTimeoutSeconds', 'ProbeRetryHours', 'ScrapePerMinute', 'ScrapeMaxPerRun', 'ScrapeSeriesPerRun', 'SubtitlePerMinute', 'MediaInfoCachePerRun', 'PosterFillPerRun',
+            'ProbeMaxPerRun', 'ProbeTimeoutSeconds', 'ProbeRetryHours', 'ScrapePerMinute', 'ScrapeConcurrency', 'ScrapeMaxPerRun', 'ScrapeSeriesPerRun', 'SubtitlePerMinute', 'MediaInfoCachePerRun', 'PosterFillPerRun',
             'DoubanPerMinute'];
         var textFields = ['StrmRoots', 'ExcludeFolders', 'StrictHosts', 'TmdbApiKey', 'TmdbLanguage',
             'TmdbFallbackLanguage', 'PosterSize', 'BackdropSize', 'OpenSubtitlesApiKey',
             'OpenSubtitlesUsername', 'OpenSubtitlesPassword', 'SubtitleLanguages',
             'OmdbApiKey', 'FanartApiKey', 'TmdbApiBase', 'TmdbImageBase', 'OutboundProxyUrl', 'OutboundProxyMode', 'OutboundProxyHosts', 'MultiVersionMode', 'ProbeToolPath',
             'TmdbApiKeys', 'OpenSubtitlesApiKeys', 'FanartApiKeys', 'OmdbApiKeys',
-            'ScrapeSeriesScopes', 'ScrapeLanguages'];
+            'ScrapeSeriesScopes', 'ScrapeLanguages', 'DoubanCookies'];
 
         // 剧集刮削范围 / 语言：勾选顺序即优先级，最终存成逗号串（0.1.23）
         var langOrder = [];
@@ -158,6 +159,7 @@ define([], function () {
                     if (input && config[f] !== undefined && config[f] !== null) { input.value = config[f]; }
                 });
                 pullScopeUi();
+                pullPluginSubLang();
                 setStatus('配置已载入');
                 syncPools();
             }, function () {
@@ -399,9 +401,27 @@ define([], function () {
                 return;
             }
 
-            // 点在下拉外面就收起
-            if (!el.closest('#sgLibPicker')) { togglePicker('sgLibPicker', false); }
-            if (!el.closest('#sgSubPicker')) { togglePicker('sgSubPicker', false); }
+            // 通用语言多选下拉：全选 / 清空
+            var langAll = el.closest('[data-lang-all]');
+            if (langAll) {
+                ev.preventDefault();
+                $$('.sg-psub').forEach(function (b) { b.checked = true; });
+                commitPluginSubLang();
+                return;
+            }
+
+            var langNone = el.closest('[data-lang-none]');
+            if (langNone) {
+                ev.preventDefault();
+                $$('.sg-psub').forEach(function (b) { b.checked = false; });
+                commitPluginSubLang();
+                return;
+            }
+
+            // 点在下拉外面就收起（通用：页面里每个 .sg-ms 都算一个）
+            $$('.sg-ms').forEach(function (wrap) {
+                if (wrap.id && !wrap.contains(el)) { togglePicker(wrap.id, false); }
+            });
         }
 
         // 勾选变化后立刻刷新摘要；治理范围的勾选会顺手写回服务端（两页共用同一份数据，不写就会不一致）
@@ -420,6 +440,21 @@ define([], function () {
             }
             if (t.classList.contains('sg-sublang')) {
                 updateSubSummary();
+            }
+            if (t.classList.contains('sg-psub')) {
+                commitPluginSubLang();
+            }
+            if (t.id && (t.id === 'DoubanIdentityPoolEnabled' || /KeyPoolEnabled$/.test(t.id))) {
+                syncPools();
+            }
+            if (t.classList.contains('sg-fetch-on')) {
+                var row = t.closest('.sg-fetch-item');
+                if (row) {
+                    row.setAttribute('data-on', t.checked ? '1' : '0');
+                    row.classList.toggle('sg-fetch-off', !t.checked);
+                }
+                var wrap = t.closest('.sg-fetch');
+                if (wrap) { refreshFetcherIdx(wrap); }
             }
         }
         document.addEventListener('change', onDocChange, true);
@@ -603,14 +638,17 @@ define([], function () {
             if (count) { count.textContent = boxes.length ? (picked.length + '/' + boxes.length + ' 已选') : ''; }
         }
 
+        // 0.1.29：泛化成「按钮 id 必须叫 <容器id>Btn、面板叫 <容器id>Panel」。
+        // 以前这里写死两个 id，且按钮上的 data-ms-toggle 漏了值 —— 结果字幕语言那个下拉永远打不开。
         function togglePicker(id, open) {
-            var box = $id(id === 'sgSubPicker' ? 'sgSubPicker' : 'sgLibPicker');
-            var panel = $id(id === 'sgSubPicker' ? 'sgSubPickerPanel' : 'sgLibPickerPanel');
+            if (!id) { return; }
+            var box = $id(id);
+            var panel = $id(id + 'Panel');
             if (!panel) { return; }
             var next = (typeof open === 'boolean') ? open : panel.hidden;
             panel.hidden = !next;
             if (box) { box.classList.toggle('open', next); }
-            var btn = $id(id === 'sgSubPicker' ? 'sgSubPickerBtn' : 'sgLibPickerBtn');
+            var btn = $id(id + 'Btn');
             if (btn) { btn.setAttribute('aria-expanded', next ? 'true' : 'false'); }
         }
 
@@ -703,6 +741,68 @@ define([], function () {
                 .filter(function (b) { return b.checked; })
                 .map(function (b) { return b.getAttribute('data-code'); })
                 .join(',');
+        }
+
+        // ── 插件任务的字幕语言（OpenSubtitles 两字母码，多选下拉）──
+        var PLUGIN_SUB_LANGS = [
+            ['zh-cn', '简体中文'], ['zh-tw', '繁体中文（台湾）'], ['zh-hk', '繁体中文（香港）'],
+            ['en', '英语'], ['ja', '日语'], ['ko', '韩语'], ['fr', '法语'], ['de', '德语'],
+            ['es', '西班牙语'], ['ru', '俄语'], ['pt', '葡萄牙语'], ['it', '意大利语'],
+            ['th', '泰语'], ['vi', '越南语'], ['ar', '阿拉伯语']
+        ];
+
+        function renderPluginSubLang() {
+            var list = $id('sgMsSubLangList');
+            if (!list) { return; }
+            list.innerHTML = '';
+            PLUGIN_SUB_LANGS.forEach(function (pair) {
+                var item = document.createElement('label');
+                item.className = 'sg-ms-item';
+
+                var box = document.createElement('input');
+                box.type = 'checkbox';
+                box.className = 'sg-psub';
+                box.setAttribute('data-code', pair[0]);
+
+                var name = document.createElement('span');
+                name.className = 'sg-ms-name';
+                name.textContent = pair[1] + '（' + pair[0] + '）';
+
+                item.appendChild(box);
+                item.appendChild(name);
+                list.appendChild(item);
+            });
+        }
+
+        function pickedPluginSub() {
+            return $$('.sg-psub')
+                .filter(function (b) { return b.checked; })
+                .map(function (b) { return b.getAttribute('data-code'); });
+        }
+
+        function commitPluginSubLang() {
+            var picked = pickedPluginSub();
+            var hidden = $id('SubtitleLanguages');
+            if (hidden) { hidden.value = picked.join(','); }
+
+            var text = $id('sgMsSubLangText');
+            if (text) {
+                text.textContent = picked.length ? picked.join(' › ') : '未选择（默认 zh-cn › zh-tw › en）';
+            }
+            var count = $id('sgMsSubLangCount');
+            if (count) { count.textContent = picked.length ? (picked.length + ' 已选') : ''; }
+        }
+
+        function pullPluginSubLang() {
+            var hidden = $id('SubtitleLanguages');
+            var raw = hidden && hidden.value ? hidden.value : '';
+            var set = {};
+            raw.split(',').forEach(function (v) {
+                v = (v || '').trim().toLowerCase();
+                if (v) { set[v] = true; }
+            });
+            $$('.sg-psub').forEach(function (b) { b.checked = !!set[b.getAttribute('data-code')]; });
+            commitPluginSubLang();
         }
 
         function loadLibraries() {
@@ -974,7 +1074,9 @@ define([], function () {
             tmdb: { flag: 'TmdbKeyPoolEnabled', key: 'TmdbApiKey', extras: 'TmdbApiKeys', body: 'sgPoolBody-tmdb', out: 'sgPoolRes-tmdb' },
             opensubtitles: { flag: 'OpenSubtitlesKeyPoolEnabled', key: 'OpenSubtitlesApiKey', extras: 'OpenSubtitlesApiKeys', body: 'sgPoolBody-opensubtitles', out: 'sgPoolRes-opensubtitles' },
             fanart: { flag: 'FanartKeyPoolEnabled', key: 'FanartApiKey', extras: 'FanartApiKeys', body: 'sgPoolBody-fanart', out: 'sgPoolRes-fanart' },
-            omdb: { flag: 'OmdbKeyPoolEnabled', key: 'OmdbApiKey', extras: 'OmdbApiKeys', body: 'sgPoolBody-omdb', out: 'sgPoolRes-omdb' }
+            omdb: { flag: 'OmdbKeyPoolEnabled', key: 'OmdbApiKey', extras: 'OmdbApiKeys', body: 'sgPoolBody-omdb', out: 'sgPoolRes-omdb' },
+            // 豆瓣没有 API Key：这里「池」指访问身份（多 UA / 多 Cookie），只是复用同一套「勾了才展开」
+            douban: { flag: 'DoubanIdentityPoolEnabled', key: 'DoubanCookies', extras: null, body: 'sgPoolBody-douban', out: '' }
         };
 
         function poolCfg(src) {
@@ -1120,20 +1222,33 @@ define([], function () {
             return $id(type === 'Movie' ? 'sgFetchMovie' : 'sgFetchTv');
         }
 
-        function renderFetchers(type, ids) {
+        // 0.1.29：列表改成「这台机器上所有抓取器」，已启用的排在前面并勾上。
+        // 以前只列已启用的，所以新装插件（豆瓣）点「重新读取」永远看不到 —— 它本来就不在启用列表里。
+        function renderFetchers(type, ids, available) {
             var box = fetchBox(type);
             if (!box) { return; }
             box.innerHTML = '';
-            if (!ids || !ids.length) {
-                box.innerHTML = '<div class="sg-fetch-empty">没读到抓取器。先给这类库配一次抓取器，或该库还没扫描完。</div>';
+
+            var enabled = ids || [];
+            var all = enabled.slice();
+            (available || []).forEach(function (id) {
+                if (all.indexOf(id) < 0) { all.push(id); }
+            });
+
+            if (!all.length) {
+                box.innerHTML = '<div class="sg-fetch-empty">这台 Emby 没枚举到抓取器（可能还没装任何刮削插件）。</div>';
                 return;
             }
-            ids.forEach(function (id, i) {
+
+            all.forEach(function (id) {
+                var on = enabled.indexOf(id) >= 0;
                 var item = document.createElement('div');
-                item.className = 'sg-fetch-item';
+                item.className = 'sg-fetch-item' + (on ? '' : ' sg-fetch-off');
                 item.setAttribute('data-id', id);
-                item.setAttribute('title', '拖动可调整优先级');
-                item.innerHTML = '<span class="sg-fetch-idx">' + (i + 1) + '</span>' +
+                item.setAttribute('data-on', on ? '1' : '0');
+                item.setAttribute('title', on ? '拖动可调整优先级' : '未启用：勾上再保存就会写进库');
+                item.innerHTML = '<input type="checkbox" class="sg-fetch-on"' + (on ? ' checked' : '') + ' />' +
+                    '<span class="sg-fetch-idx">' + (on ? (enabled.indexOf(id) + 1) : '-') + '</span>' +
                     '<span class="sg-fetch-name">' + fetcherLabel(id) + '</span>' +
                     '<span class="sg-fetch-id">' + id + '</span>' +
                     '<span class="sg-grip">≡</span>';
@@ -1142,15 +1257,21 @@ define([], function () {
             bindFetchDrag(box);
         }
 
+        function refreshFetcherIdx(box) {
+            var n = 0;
+            Array.prototype.forEach.call(box.querySelectorAll('.sg-fetch-item'), function (it) {
+                var idx = it.querySelector('.sg-fetch-idx');
+                if (!idx) { return; }
+                idx.textContent = it.getAttribute('data-on') === '1' ? String(++n) : '-';
+            });
+        }
+
         // 原生 HTML5 拖拽：不引第三方库，桌面端够用；手机端点上下箭头式的重排意义不大，这里只做拖动。
         function bindFetchDrag(box) {
             var dragging = null;
 
             function refreshIdx() {
-                Array.prototype.forEach.call(box.querySelectorAll('.sg-fetch-item'), function (it, i) {
-                    var idx = it.querySelector('.sg-fetch-idx');
-                    if (idx) { idx.textContent = String(i + 1); }
-                });
+                refreshFetcherIdx(box);
             }
 
             Array.prototype.forEach.call(box.querySelectorAll('.sg-fetch-item'), function (it) {
@@ -1186,7 +1307,10 @@ define([], function () {
         function readFetcherOrder(type) {
             var box = fetchBox(type);
             if (!box) { return []; }
-            return Array.prototype.map.call(box.querySelectorAll('.sg-fetch-item'), function (it) {
+            return Array.prototype.filter.call(box.querySelectorAll('.sg-fetch-item'), function (it) {
+                var cb = it.querySelector('.sg-fetch-on');
+                return !cb || cb.checked;
+            }).map(function (it) {
                 return it.getAttribute('data-id');
             });
         }
@@ -1197,7 +1321,7 @@ define([], function () {
                 if (box) { box.innerHTML = '<div class="sg-fetch-empty">读取中…</div>'; }
 
                 ApiClient.getJSON(ApiClient.getUrl('StrmGuard/Fetchers?Type=' + type)).then(function (d) {
-                    renderFetchers(type, d.fetchers || []);
+                    renderFetchers(type, d.fetchers || [], d.available || []);
                     var hint = $id(type === 'Movie' ? 'sgFetchMovieHint' : 'sgFetchTvHint');
                     if (hint) { hint.textContent = (d.message || '') + (d.type ? '（类型 ' + d.type + '）' : ''); }
                 }, function () {
@@ -1500,6 +1624,7 @@ define([], function () {
         setTimeout(refreshStatus, 800);
         setTimeout(loadHealth, 1200);
         setTimeout(loadLibraries, 1400);
+        renderPluginSubLang();
         setTimeout(loadFetchers, 1800);
         setTimeout(loadProviderProxyState, 2000);
         setTimeout(loadMissingLibs, 2200);

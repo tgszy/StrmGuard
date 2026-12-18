@@ -47,6 +47,10 @@ namespace StrmGuard.Tasks
 
         // 0.1.25：豆瓣排障——本轮真正打网络失败的次数 / 豆瓣明确没有的次数。
         private int _doubanFailures;
+
+        // 0.1.29：两级限速器（滑动窗口），并发跑的时候靠它们压总量
+        private RateGate _scrapeGate;
+        private RateGate _doubanGate;
         private int _doubanNoMatch;
 
         // 0.1.25：一轮内只打一次「豆瓣熔断」日志。
@@ -191,6 +195,10 @@ namespace StrmGuard.Tasks
             _doubanNoMatch = 0;
             _doubanBreakerLogged = false;
 
+            // 0.1.29：限速器按轮建，配额每轮重置（不再靠每条固定 sleep）
+            _scrapeGate = new RateGate(cfg.ScrapePerMinute < 1 ? 1 : cfg.ScrapePerMinute);
+            _doubanGate = new RateGate(cfg.DoubanPerMinute < 1 ? 6 : cfg.DoubanPerMinute);
+
             // 0.1.21：把「代理服务器」的作用范围铺到 Emby 内置抓取器（与神医助手同口径）。
             // 之后 Emby 原生的 TheMovieDb 刮削（简介/演员/季海报）也会走代理，不再全是直连报错。
             Proxy.ProviderProxy.Apply(_appHost, _providerManager, _logger, "scrape");
@@ -269,61 +277,110 @@ namespace StrmGuard.Tasks
             }
 
             var perMinute = cfg.ScrapePerMinute < 1 ? 1 : cfg.ScrapePerMinute;
-            var intervalMs = (int)Math.Ceiling(60000.0 / perMinute);
+            _scrapeGate = new RateGate(perMinute);
+            _doubanGate = new RateGate(cfg.DoubanPerMinute < 1 ? 6 : cfg.DoubanPerMinute);
+
+            // 0.1.29：并发刮削。以前是「串行 + 每条 sleep(60000/ScrapePerMinute)」，
+            // 实测 20 秒/条，470 条要两个多小时；瓶颈其实不是带宽，是排队等配额。
+            // 现在并发跑，配额交给 RateGate 的滑动窗口统一裁决，总速率仍受 ScrapePerMinute 约束。
+            var concurrency = cfg.ScrapeConcurrency < 1 ? 1 : cfg.ScrapeConcurrency;
+            if (concurrency > items.Count)
+            {
+                concurrency = items.Count < 1 ? 1 : items.Count;
+            }
 
             var done = 0;
-            foreach (var item in items)
-            {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    break;
-                }
+            var riskStop = 0;
 
-                var record = stateStore.GetOrAdd(item.Path);
+            if (concurrency > 1)
+            {
+                _logger.Info("STRM Guard: 本轮并发 {0} 条，限速 {1} 条/分钟", concurrency, perMinute);
+            }
+
+            using (var seats = new SemaphoreSlim(concurrency, concurrency))
+            {
+                var running = new List<Task>();
+
+                foreach (var item in items)
+                {
+                    if (cancellationToken.IsCancellationRequested || Volatile.Read(ref riskStop) != 0)
+                    {
+                        break;
+                    }
+
+                    await seats.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+                    var current = item;
+                    running.Add(Task.Run(async () =>
+                    {
+                        try
+                        {
+                            if (cancellationToken.IsCancellationRequested || Volatile.Read(ref riskStop) != 0)
+                            {
+                                return;
+                            }
+
+                            await _scrapeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+                            var record = stateStore.GetOrAdd(current.Path);
+
+                            try
+                            {
+                                var ok = await ScrapeOneAsync(client, current, cfg, record, cancellationToken).ConfigureAwait(false);
+                                if (ok)
+                                {
+                                    record.LastScrapeUtcTicks = StrmRecord.Now;
+                                    stateStore.MarkDirty();
+
+                                    await NotifyEmbyAsync(current, cfg, cancellationToken).ConfigureAwait(false);
+                                    _logger.Info("STRM Guard: 刮削完成 {0}", current.Path);
+                                }
+                                else
+                                {
+                                    // 没搜到也记一次，避免每轮都去 TMDB 白跑；可通过配置页“重置刮削标记”重试。
+                                    // 0.1.19 起连「时间戳」一起落盘：否则这类命名解析不出来/中文名搜不到的条目
+                                    // 每轮都会重新进队列，白烧配额（实测 193 条动漫单集一直重复请求）。
+                                    record.LastError = "TMDB 未匹配";
+                                    record.LastScrapeUtcTicks = StrmRecord.Now;
+                                    stateStore.MarkDirty();
+                                }
+                            }
+                            catch (RiskControlException ex)
+                            {
+                                Interlocked.Exchange(ref riskStop, 1);
+                                _logger.Warn("STRM Guard: 刮削暂停（{0}）", ex.Message);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                Interlocked.Exchange(ref riskStop, 1);
+                            }
+                            catch (Exception ex)
+                            {
+                                record.LastError = ex.Message;
+                                stateStore.MarkDirty();
+                                _logger.Warn("STRM Guard: 刮削失败 {0} - {1}", current.Path, ex.Message);
+                            }
+
+                            var handled = Interlocked.Increment(ref done);
+                            // 每处理一条只检查「该不该落盘」，真正写盘最多 20 秒一次；
+                            // 循环结束后还会无条件存一次，保证最后几条不丢。
+                            stateStore.SaveIfDue(20000);
+                            progress.Report(100.0 * handled / items.Count);
+                        }
+                        finally
+                        {
+                            seats.Release();
+                        }
+                    }, cancellationToken));
+                }
 
                 try
                 {
-                    var ok = await ScrapeOneAsync(client, item, cfg, record, cancellationToken).ConfigureAwait(false);
-                    if (ok)
-                    {
-                        record.LastScrapeUtcTicks = StrmRecord.Now;
-                        stateStore.MarkDirty();
-
-                        await NotifyEmbyAsync(item, cfg, cancellationToken).ConfigureAwait(false);
-                        _logger.Info("STRM Guard: 刮削完成 {0}", item.Path);
-                    }
-                    else
-                    {
-                        // 没搜到也记一次，避免每轮都去 TMDB 白跑；可通过配置页“重置刮削标记”重试。
-                        // 0.1.19 起连「时间戳」一起落盘：否则这类命名解析不出来/中文名搜不到的条目
-                        // 每轮都会重新进队列，白烧配额（实测 193 条动漫单集一直重复请求）。
-                        record.LastError = "TMDB 未匹配";
-                        record.LastScrapeUtcTicks = StrmRecord.Now;
-                        stateStore.MarkDirty();
-                    }
-                }
-                catch (RiskControlException ex)
-                {
-                    _logger.Warn("STRM Guard: 刮削暂停（{0}）", ex.Message);
-                    break;
+                    await Task.WhenAll(running).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
-                    break;
                 }
-                catch (Exception ex)
-                {
-                    record.LastError = ex.Message;
-                    stateStore.MarkDirty();
-                    _logger.Warn("STRM Guard: 刮削失败 {0} - {1}", item.Path, ex.Message);
-                }
-
-                done++;
-                // 每处理一条只检查「该不该落盘」，真正写盘最多 20 秒一次；
-                // 循环结束后还会无条件存一次，保证最后几条不丢。
-                stateStore.SaveIfDue(20000);
-                progress.Report(100.0 * done / items.Count);
-                await Task.Delay(intervalMs, cancellationToken).ConfigureAwait(false);
             }
 
             stateStore.Save();
@@ -1059,7 +1116,11 @@ namespace StrmGuard.Tasks
             }
 
             // ── v0.3 多源聚合：TMDB 打底，豆瓣补中文评分/简介，OMDb 补 IMDb 评分，Fanart.tv 补 logo ──
-            var douban = await TryDoubanAsync(parsed, cfg, movieDetail.imdb_id, cancellationToken).ConfigureAwait(false);
+            // 0.1.29：豆瓣只在「真有缺口」时才问。TMDB 已经给了中文简介和海报的条目，
+            // 再走一次豆瓣搜索 + 详情纯属白烧配额（约 1.5 秒 + 一个限速令牌）。
+            var douban = ShouldAskDouban(cfg, movieDetail)
+                ? await TryDoubanAsync(parsed, cfg, movieDetail.imdb_id, cancellationToken).ConfigureAwait(false)
+                : null;
             var omdb = await TryOmdbAsync(movieDetail, parsed, cfg, cancellationToken).ConfigureAwait(false);
             var fanart = await TryFanartAsync(movieDetail, cfg, cancellationToken).ConfigureAwait(false);
 
@@ -1137,6 +1198,14 @@ namespace StrmGuard.Tasks
 
             try
             {
+                // 0.1.29：配额在「要发请求」之前领，不在请求之后补睡。
+                // 以前是每条命中都硬等 60/DoubanPerMinute 秒（6 次/分钟 = 每条 10 秒），
+                // 缓存命中的、不需要豆瓣的条目也被拖慢；现在只有真要发请求才排队。
+                if (_doubanGate != null)
+                {
+                    await _doubanGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+
                 var client = new DoubanClient(_httpClient, _jsonSerializer, _logger);
 
                 // 先用 IMDb id 搜：豆瓣的 suggest 端点认 tt 号，能避开中文译名不一致、同名片的问题。
@@ -1201,9 +1270,6 @@ namespace StrmGuard.Tasks
                 }
 
                 cache.Store(key, subject);
-
-                // 豆瓣对高频访问更敏感，命中后按 DoubanPerMinute 让一让
-                await Task.Delay(DoubanIntervalMs(cfg), cancellationToken).ConfigureAwait(false);
                 return subject;
             }
             catch (RiskControlException)
@@ -1282,6 +1348,48 @@ namespace StrmGuard.Tasks
                 _logger.Debug("STRM Guard: Fanart.tv 补充失败 - {0}", ex.Message);
                 return null;
             }
+        }
+
+        /// <summary>
+        /// 豆瓣要不要问：开关打开，且（「只补缺」关掉 = 每条都问）或（缺中文简介 / 缺海报）。
+        /// </summary>
+        private static bool ShouldAskDouban(PluginConfiguration cfg, TmdbMovie movie)
+        {
+            if (cfg == null || !cfg.EnableDouban)
+            {
+                return false;
+            }
+
+            if (!cfg.DoubanOnlyWhenMissing)
+            {
+                return true;
+            }
+
+            if (movie == null)
+            {
+                return true;
+            }
+
+            return !HasChinese(movie.overview) || string.IsNullOrWhiteSpace(movie.poster_path);
+        }
+
+        /// <summary>正文里有没有汉字 —— 用来判断 TMDB 给的是不是中文简介。</summary>
+        private static bool HasChinese(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return false;
+            }
+
+            foreach (var ch in text)
+            {
+                if (ch >= '\u4e00' && ch <= '\u9fff')
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static int DoubanIntervalMs(PluginConfiguration cfg)

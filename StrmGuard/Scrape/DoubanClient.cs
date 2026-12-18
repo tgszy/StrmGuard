@@ -70,6 +70,8 @@ namespace StrmGuard.Scrape
         private readonly IJsonSerializer _json;
         private readonly ILogger _logger;
         private readonly CloudDriveGovernor _governor;
+        private readonly List<DoubanIdentity> _identities;
+        private DoubanIdentity _identity;
 
         /// <summary>
         /// 本次调用到底是「豆瓣确实没有这条」还是「请求被限流/出错」。
@@ -84,6 +86,11 @@ namespace StrmGuard.Scrape
             _json = json;
             _logger = logger;
             _governor = StrmGuardRuntime.Current.Governor;
+
+            // 0.1.29：豆瓣身份池（多 UA + 可选 Cookie 轮询）。豆瓣没有 API Key，
+            // 能「扩配额」的等效手段就是换身份、摊开风控；池没开时就是内置 3 个移动 UA 轮询。
+            _identities = DoubanIdentityPool.Build(Plugin.Settings);
+            _identity = DoubanIdentityPool.Next(_identities);
         }
 
         /// <summary>按片名搜索，返回候选（含 id / 年份 / 海报）。kind：movie（默认）或 tv。</summary>
@@ -349,35 +356,52 @@ namespace StrmGuard.Scrape
 
         private async Task<string> GetStringAsync(string url, CancellationToken cancellationToken, string ua = null, string referer = null)
         {
-            var options = new HttpRequestOptions
-            {
-                Url = url,
-                TimeoutMs = 20000,
-                AcceptHeader = "text/html,application/json;q=0.9,*/*;q=0.8",
-                UserAgent = ua ?? BrowserUa,
-                Referer = referer ?? "https://movie.douban.com/",
-                EnableHttpCompression = true
-            };
+            var attempt = 0;
 
-            // 0.1.25：豆瓣改用原生 HttpClient。
-            // 走 Emby 的 IHttpClient 时，rexxar 接口稳定返回 invalid_request_1284（同 IP、同 UA 用 curl/python 都正常），
-            // 说明是传输层差异（Emby 的 HttpWebRequest 路径会带自己的连接/编码行为），绕开它最省事。
-            using (var request = new HttpRequestMessage(HttpMethod.Get, url))
+            while (true)
             {
-                request.Headers.TryAddWithoutValidation("User-Agent", options.UserAgent ?? BrowserUa);
-                request.Headers.TryAddWithoutValidation("Referer", options.Referer ?? "https://movie.douban.com/");
-                request.Headers.TryAddWithoutValidation("Accept", "text/html,application/json;q=0.9,*/*;q=0.8");
-                request.Headers.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9");
+                attempt++;
 
-                using (var response = await Shared().SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false))
+                var identity = _identity;
+                var agent = identity != null && !string.IsNullOrWhiteSpace(identity.UserAgent)
+                    ? identity.UserAgent
+                    : (ua ?? BrowserUa);
+
+                // 0.1.25：豆瓣改用原生 HttpClient。
+                // 走 Emby 的 IHttpClient 时，rexxar 接口稳定返回 invalid_request_1284（同 IP、同 UA 用 curl/python 都正常），
+                // 说明是传输层差异（Emby 的 HttpWebRequest 路径会带自己的连接/编码行为），绕开它最省事。
+                using (var request = new HttpRequestMessage(HttpMethod.Get, url))
                 {
-                    if (!response.IsSuccessStatusCode)
+                    request.Headers.TryAddWithoutValidation("User-Agent", agent);
+                    request.Headers.TryAddWithoutValidation("Referer", referer ?? "https://movie.douban.com/");
+                    request.Headers.TryAddWithoutValidation("Accept", "text/html,application/json;q=0.9,*/*;q=0.8");
+                    request.Headers.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9");
+
+                    if (identity != null && !string.IsNullOrWhiteSpace(identity.Cookie))
                     {
-                        var code = (int)response.StatusCode;
-                        throw new InvalidOperationException("豆瓣 HTTP " + code + "（403 = 限流，稍后重试）");
+                        request.Headers.TryAddWithoutValidation("Cookie", identity.Cookie);
                     }
 
-                    return await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    using (var response = await Shared().SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false))
+                    {
+                        if (response.IsSuccessStatusCode)
+                        {
+                            return await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                        }
+
+                        var code = (int)response.StatusCode;
+
+                        // 403 / 429 = 这个身份被豆瓣限流：换下一个身份再试一次，别整轮放弃
+                        if ((code == 403 || code == 429) && attempt < 2 && _identities != null && _identities.Count > 1)
+                        {
+                            _identity = DoubanIdentityPool.Next(_identities);
+                            _logger.Debug("STRM Guard: 豆瓣 HTTP {0}，切换访问身份重试（{1}）", code,
+                                _identity == null ? "" : _identity.Label);
+                            continue;
+                        }
+
+                        throw new InvalidOperationException("豆瓣 HTTP " + code + "（403 = 限流，稍后重试）");
+                    }
                 }
             }
         }

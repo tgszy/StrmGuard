@@ -228,6 +228,9 @@
     #StrmGuardPage .sg-fetch-item .sg-fetch-name { flex: 1 1 auto; }
     #StrmGuardPage .sg-fetch-item .sg-fetch-id { font-size: .76em; opacity: .45; }
     #StrmGuardPage .sg-fetch-item .sg-grip { opacity: .45; font-size: .95em; letter-spacing: -1px; }
+    /* 0.1.29：抓取器列表加了「启用」勾选框，未启用的灰掉但仍可拖动 */
+    #StrmGuardPage .sg-fetch-item .sg-fetch-on { width: 16px; height: 16px; margin: 0 2px 0 0; accent-color: #52b54b; flex: 0 0 auto; }
+    #StrmGuardPage .sg-fetch-item.sg-fetch-off { opacity: .5; border-style: dashed; }
     #StrmGuardPage .sg-fetch-empty { padding: 12px 10px; font-size: .85em; opacity: .55; }
 
     /* ── 版本信息块 ── */
@@ -625,6 +628,22 @@
                 </div>
             </div>
             <div class="sg-field">
+                <label class="sg-label" for="ScrapeConcurrency">同时跑几条（并发）</label>
+                <input type="number" class="sg-num" id="ScrapeConcurrency" min="1" max="12" />
+                <div class="sg-hint">
+                    <b>管的是：一次同时处理几个条目</b>。以前是串行 + 每条硬等配额，实测 20 秒/条，全库 470 条要两个多小时。<br />
+                    <b>网盘库推荐 4</b>：单条约 2~4 秒，整库回填能压到十几分钟；总量仍由上面那个「每分钟」闸门压住，不会把 TMDB 打出 429。<br />
+                    本地盘可以 6~8；如果日志里开始出现大量 429 / 5xx（网盘限速），把它降到 2。
+                </div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="DoubanOnlyWhenMissing" /><span>豆瓣只在缺中文简介 / 缺海报时查</span></label>
+                <div class="sg-hint">
+                    <b>参考值：开启。</b>TMDB 已经给了中文简介和海报的条目就跳过豆瓣，省掉一次搜索 + 一次详情（约 1.5 秒和一个豆瓣配额）。<br />
+                    想让每条都带豆瓣评分就关掉——代价是每轮慢一倍以上，且更容易撞豆瓣 403。
+                </div>
+            </div>
+            <div class="sg-field">
                 <label class="sg-label" for="ScrapeMaxPerRun">每轮最多刮多少条（电影 / 散条目）</label>
                 <input type="number" class="sg-num" id="ScrapeMaxPerRun" min="0" />
                 <div class="sg-hint">
@@ -732,12 +751,36 @@
             </div>
             <div class="sg-field">
                 <label class="sg-label" for="TmdbLanguage">主语言</label>
-                <input type="text" id="TmdbLanguage" placeholder="zh-CN" />
+                <select id="TmdbLanguage">
+                    <option value="zh-CN">简体中文 zh-CN</option>
+                    <option value="zh-TW">繁体中文（台湾）zh-TW</option>
+                    <option value="zh-HK">繁体中文（香港）zh-HK</option>
+                    <option value="en-US">English en-US</option>
+                    <option value="ja-JP">日本語 ja-JP</option>
+                    <option value="ko-KR">한국어 ko-KR</option>
+                    <option value="fr-FR">Français fr-FR</option>
+                    <option value="de-DE">Deutsch de-DE</option>
+                    <option value="es-ES">Español es-ES</option>
+                    <option value="ru-RU">Русский ru-RU</option>
+                    <option value="pt-BR">Português pt-BR</option>
+                </select>
                 <div class="sg-hint">参考值 zh-CN。想要港台译名用 zh-TW / zh-HK。</div>
             </div>
             <div class="sg-field">
                 <label class="sg-label" for="TmdbFallbackLanguage">兜底语言</label>
-                <input type="text" id="TmdbFallbackLanguage" placeholder="en-US" />
+                <select id="TmdbFallbackLanguage">
+                    <option value="zh-CN">简体中文 zh-CN</option>
+                    <option value="zh-TW">繁体中文（台湾）zh-TW</option>
+                    <option value="zh-HK">繁体中文（香港）zh-HK</option>
+                    <option value="en-US">English en-US</option>
+                    <option value="ja-JP">日本語 ja-JP</option>
+                    <option value="ko-KR">한국어 ko-KR</option>
+                    <option value="fr-FR">Français fr-FR</option>
+                    <option value="de-DE">Deutsch de-DE</option>
+                    <option value="es-ES">Español es-ES</option>
+                    <option value="ru-RU">Русский ru-RU</option>
+                    <option value="pt-BR">Português pt-BR</option>
+                </select>
                 <div class="sg-hint">参考值 en-US。主语言没简介时用这条兜底，避免条目空着。</div>
             </div>
             <div class="sg-field">
@@ -772,7 +815,9 @@
             <h3>抓取器顺序（Emby 库级 MetadataFetchers）</h3>
             <div class="sg-hint">
                 拖动就是调整 Emby 自己的抓取器优先级，写回时会同时改 <code>MetadataFetchers</code> 与 <code>MetadataFetcherOrder</code>。
-                作用对象是治理范围内的同类库；列表只含该库已启用的抓取器，新增的会自动追加到末尾。
+                作用对象是治理范围内的同类库。<br />
+                <b>0.1.29 起这里列的是「这台 Emby 上所有抓取器」，不只是已启用的</b>——所以新装的插件（比如豆瓣 Douban）点「重新读取」就能看到。
+                勾上=启用并参与排序，取消勾选=从库里禁用。
             </div>
             <div class="sg-field sg-wide">
                 <label class="sg-label">电影抓取器（movies 库）</label>
@@ -818,6 +863,25 @@
                 <label class="sg-label" for="DoubanPerMinute">豆瓣每分钟请求数</label>
                 <input type="number" class="sg-num" id="DoubanPerMinute" min="1" max="30" />
                 <div class="sg-hint">参考值 6。豆瓣对高频 IP 会 403 并要求验证，触发后本任务熔断并记日志。</div>
+            </div>
+            <div class="sg-field sg-wide">
+                <details class="sg-fold sg-pool">
+                    <summary>访问身份池（多 UA / 多 Cookie 轮询）<span class="sg-fold-caret">▾</span></summary>
+                    <div class="sg-fold-body">
+                        <label class="sg-switch"><input type="checkbox" id="DoubanIdentityPoolEnabled" /><span>启用身份池轮询</span></label>
+                        <div class="sg-hint">
+                            先说清楚：<b>豆瓣没有公开 API，也没有 API Key</b>（2019 年就关了），官方 Douban 插件走的也是网页/移动端接口。
+                            所以这里做不出 TMDB 那种「多把 key 轮询扩配额」，能做的是等效的事：<b>换身份摊开风控</b>。<br />
+                            不填 Cookie 时：内置 3 个移动端 UA 轮流用；填了 Cookie 时：一行一个，跟 UA 配对轮询。<br />
+                            撞到 403 / 429 会自动换下一个身份重试一次，而不是整轮熔断。
+                        </div>
+                        <div class="sg-pool-body" id="sgPoolBody-douban" hidden>
+                            <label class="sg-label" for="DoubanCookies">Cookie（一行一个，可留空）</label>
+                            <textarea class="sg-textarea" id="DoubanCookies" rows="3" spellcheck="false" placeholder="bid=xxx; dbcl2=yyy"></textarea>
+                            <div class="sg-hint">浏览器登录豆瓣后 F12 → Network → 任一请求的 Cookie 头整段复制。纯匿名也能用，只是更容易 403。</div>
+                        </div>
+                    </div>
+                </details>
             </div>
             <div class="sg-field sg-wide">
                 <label class="sg-label" for="sgDoubanQuery">豆瓣自检（排障用）</label>
@@ -956,19 +1020,31 @@
                 </div>
                 <div class="sg-hint" id="sgOpenSubResult">点按钮会用当前填写的 key 打一次 <code>api.opensubtitles.com/api/v1/infos/user</code>（走上面的代理），直接告诉你能不能用、当天还能下几条。</div>
             </div>
-            <div class="sg-field">
-                <label class="sg-label" for="OpenSubtitlesUsername">用户名</label>
-                <input type="text" id="OpenSubtitlesUsername" />
-                <div class="sg-hint">可留空；填了配额更高。</div>
-            </div>
-            <div class="sg-field">
-                <label class="sg-label" for="OpenSubtitlesPassword">密码</label>
-                <input type="password" id="OpenSubtitlesPassword" />
+            <div class="sg-field sg-wide">
+                <div class="sg-hint" style="border-left:3px solid #e9b96a;padding-left:10px">
+                    <b>这里只认 Api-Key，不再收账号密码。</b>
+                    原因：OpenSubtitles 新版 REST 的 <code>/login</code> 本身也要带 Api-Key 头，没有 key 时账号密码完全用不上——
+                    填了也只是「看着配置了、实际一条字幕都下不下来」。所以账号密码输入框已经移除，
+                    想用账号额度请先去 <code>opensubtitles.com → API Consumers</code> 申请 key 填在上面。
+                </div>
             </div>
             <div class="sg-field sg-wide">
-                <label class="sg-label" for="SubtitleLanguages">字幕语言优先级（插件任务）</label>
-                <input type="text" id="SubtitleLanguages" placeholder="zh-cn,zh-tw,en" />
-                <div class="sg-hint">参考值 zh-cn,zh-tw,en。按顺序尝试，命中即停；OpenSubtitles 的语言码用小写连字符。这是「插件自己去下」的顺序，库级的字幕语言在「媒体库设置」页。</div>
+                <label class="sg-label">字幕语言优先级（插件任务）</label>
+                <div class="sg-ms" id="sgMsSubLang">
+                    <button type="button" class="sg-ms-btn" id="sgMsSubLangBtn" data-ms-toggle="sgMsSubLang" aria-expanded="false">
+                        <span class="sg-ms-text" id="sgMsSubLangText">未选择（默认 zh-cn › zh-tw › en）</span>
+                        <span class="sg-ms-count" id="sgMsSubLangCount"></span>
+                    </button>
+                    <div class="sg-ms-panel" id="sgMsSubLangPanel" hidden>
+                        <div class="sg-ms-tools">
+                            <button type="button" class="sg-btn sg-btn-ghost" data-lang-all="sgMsSubLang">全选</button>
+                            <button type="button" class="sg-btn sg-btn-ghost" data-lang-none="sgMsSubLang">清空</button>
+                        </div>
+                        <div class="sg-ms-list" id="sgMsSubLangList"></div>
+                    </div>
+                    <input type="hidden" id="SubtitleLanguages" />
+                </div>
+                <div class="sg-hint">按勾选顺序尝试，命中即停；OpenSubtitles 的语言码用小写两字母。这是「插件自己去下」的顺序，库级的字幕语言在「媒体库设置」页。</div>
             </div>
             <div class="sg-field">
                 <label class="sg-switch"><input type="checkbox" id="SubtitleSkipIfExists" /><span>已有字幕则跳过</span></label>
@@ -1079,7 +1155,7 @@
             <div class="sg-field sg-wide">
                 <label class="sg-label" for="sgSubPickerBtn">字幕下载语言（多选下拉）</label>
                 <div class="sg-ms" id="sgSubPicker">
-                    <button type="button" class="sg-ms-btn" id="sgSubPickerBtn" data-ms-toggle aria-expanded="false">
+                    <button type="button" class="sg-ms-btn" id="sgSubPickerBtn" data-ms-toggle="sgSubPicker" aria-expanded="false">
                         <span class="sg-ms-text" id="sgSubPickerText">不改（保持库当前设置）</span>
                         <span class="sg-ms-caret">▾</span>
                     </button>

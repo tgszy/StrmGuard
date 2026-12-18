@@ -3,8 +3,10 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using MediaBrowser.Common;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.Entities;
 using StrmGuard.Core;
 
@@ -295,6 +297,64 @@ namespace StrmGuard.Tuning
         }
 
         /// <summary>
+        /// 枚举这台 Emby 上「所有」可用的元数据/图片抓取器名字（含还没启用的）。
+        ///
+        /// 之前的坑：列表只从库选项 MetadataFetchers 里读「已启用」的名字，
+        /// 所以新装完豆瓣插件点「重新获取」永远看不到 Douban —— 它当然不在已启用列表里。
+        /// 这里直接从容器导出（GetExports）里拿 provider 的 Name，才是「这台机器上有什么」。
+        /// </summary>
+        public static List<string> AllFetcherNames(IApplicationHost host)
+        {
+            return ProviderNames<IMetadataProvider>(host);
+        }
+
+        /// <summary>图片类抓取器（ImageFetchers 用），与元数据抓取器分开，避免互相写脏。</summary>
+        public static List<string> AllImageFetcherNames(IApplicationHost host)
+        {
+            return ProviderNames<IImageProvider>(host);
+        }
+
+        private static List<string> ProviderNames<T>(IApplicationHost host) where T : class
+        {
+            var names = new List<string>();
+            if (host == null)
+            {
+                return names;
+            }
+
+            try
+            {
+                foreach (var provider in host.GetExports<T>())
+                {
+                    var nameProp = provider == null ? null : provider.GetType().GetProperty("Name");
+                    AddName(names, nameProp == null ? null : nameProp.GetValue(provider, null) as string);
+                }
+            }
+            catch (Exception)
+            {
+                // 枚举失败就当没有；读已启用的那条路仍然可用
+            }
+
+            names.Sort(StringComparer.OrdinalIgnoreCase);
+            return names;
+        }
+
+        private static void AddName(List<string> names, string name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return;
+            }
+
+            if (names.Contains(name, StringComparer.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            names.Add(name.Trim());
+        }
+
+        /// <summary>
         /// 读某一类（Movie / Series）的抓取器顺序。取范围内第一个配了抓取器的库做样本——
         /// 抓取器顺序是「库级」设置，同一台机器的同类库通常一致。
         /// </summary>
@@ -327,7 +387,7 @@ namespace StrmGuard.Tuning
         /// 该库有、order 里没列到的追加在末尾（不丢配置）。
         /// </summary>
         public static List<string> ApplyFetcherOrder(ILibraryManager libraryManager, IEnumerable<string> ids,
-            string embyType, string[] order, List<string> errors)
+            string embyType, string[] order, List<string> known, List<string> errors)
         {
             var changes = new List<string>();
             if (libraryManager == null || order == null || order.Length == 0)
@@ -378,16 +438,32 @@ namespace StrmGuard.Tuning
                         continue;
                     }
 
-                    var reordered = order
-                        .Where(o => current.Contains(o, StringComparer.OrdinalIgnoreCase))
-                        .ToList();
+                    // 0.1.29：order 现在是「用户勾选的完整列表」，不再只认库里已有的名字，
+                    // 否则新装的抓取器（比如豆瓣 Douban）永远进不来。
+                    // 为了不误删枚举不到的抓取器：
+                    //   known 里有、order 里没有 = 用户主动取消勾选 → 删掉；
+                    //   known 里没有（枚举不到，可能是别的插件私有注册）= 保守保留，追加到末尾。
+                    // 注意：只有 MetadataFetchers 走这套；ImageFetchers 仍然只重排已有项，
+                    // 否则把「豆瓣 / OMDb」这类元数据 provider 名字塞进图片抓取器会写脏库配置。
+                    var isMetadata = string.Equals(pair[0], "MetadataFetchers", StringComparison.OrdinalIgnoreCase);
+                    var reordered = isMetadata
+                        ? new List<string>(order)
+                        : order.Where(o => current.Contains(o, StringComparer.OrdinalIgnoreCase)).ToList();
 
                     foreach (var name in current)
                     {
-                        if (!reordered.Contains(name, StringComparer.OrdinalIgnoreCase))
+                        if (reordered.Contains(name, StringComparer.OrdinalIgnoreCase))
                         {
-                            reordered.Add(name);
+                            continue;
                         }
+
+                        if (isMetadata && known != null && known.Count > 0 &&
+                            known.Contains(name, StringComparer.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        reordered.Add(name);
                     }
 
                     if (SetStrings(entry, pair[0], reordered.ToArray()))

@@ -76,10 +76,61 @@ namespace StrmGuard.Proxy
             return Matches(cfg.OutboundProxyHosts, host);
         }
 
+        /// <summary>
+        /// 把用户填的代理地址规范成 Uri 能吃的形式。
+        /// 「192.168.0.111:20171」这种漏写 scheme 的写法，以前 new Uri() 直接抛
+        /// Invalid URI: The URI scheme is not valid.，测试按钮就报「不可用」——
+        /// 用户看到的是代理不通，其实是自己少打了 http://（0.1.29 修）。
+        /// 返回 "" = 没填；返回 null = 认不出来，原因在 error 里。
+        /// </summary>
+        public static string Normalize(string proxyUrl, out string error)
+        {
+            error = null;
+            var raw = (proxyUrl ?? "").Trim();
+            if (raw.Length == 0)
+            {
+                return "";
+            }
+
+            if (raw.IndexOf("://", StringComparison.Ordinal) < 0)
+            {
+                raw = "http://" + raw;
+            }
+
+            var scheme = "";
+            var idx = raw.IndexOf("://", StringComparison.Ordinal);
+            if (idx > 0)
+            {
+                scheme = raw.Substring(0, idx).ToLowerInvariant();
+            }
+
+            if (scheme == "socks" || scheme == "socks5" || scheme == "socks5h")
+            {
+                error = "只支持 HTTP 代理（clash/v2ray 的 mixed 或 http 端口，写成 http://IP:端口）；socks 端口请改填它的 http 端口";
+                return null;
+            }
+
+            Uri uri;
+            if (!Uri.TryCreate(raw, UriKind.Absolute, out uri) || string.IsNullOrEmpty(uri.Host))
+            {
+                error = "地址格式不认识，应形如 http://192.168.0.111:20171";
+                return null;
+            }
+
+            return uri.GetLeftPart(UriPartial.Authority);
+        }
+
         /// <summary>按配置生成（或复用）直连/代理的 HttpClient。</summary>
         public static HttpClient GetClient(string proxyUrl)
         {
-            var key = string.IsNullOrWhiteSpace(proxyUrl) ? "__direct__" : proxyUrl.Trim();
+            string normalizeError;
+            var normalized = Normalize(proxyUrl, out normalizeError);
+            if (normalized == null)
+            {
+                throw new InvalidOperationException(normalizeError);
+            }
+
+            var key = string.IsNullOrWhiteSpace(normalized) ? "__direct__" : normalized.Trim();
 
             lock (Sync)
             {
