@@ -232,7 +232,7 @@ namespace StrmGuard
         /// <summary>代理地址，例如 http://192.168.0.111:20171（clash/v2ray 的 mixed 端口用 http:// 前缀即可）。</summary>
         public string OutboundProxyUrl { get; set; } = "";
         /// <summary>
-        /// 生效方式（与神医助手同口径）：whitelist=只有 <see cref="OutboundProxyHosts"/> 里的域名走代理（默认，推荐）；
+        /// 生效方式：whitelist=只有 <see cref="OutboundProxyHosts"/> 里的域名走代理（默认，推荐）；
         /// all=全局，除内网/环回外的所有出站请求都走代理。
         /// 0.1.24 起默认改成白名单：只让「刮削站」借道，网盘直连、图床直连，比全局更快也更稳。
         /// </summary>

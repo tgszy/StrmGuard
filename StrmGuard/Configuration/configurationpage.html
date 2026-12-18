@@ -249,7 +249,7 @@
     }
     #StrmGuardPage .sg-ver-row > a { color: #52b54b; text-decoration: none; }
 
-    /* ── 媒体库多选下拉（对齐神医助手的「下拉勾选框」） ──
+    /* ── 媒体库多选下拉（带勾选框的下拉，勾选顺序即优先级） ──
        用行内展开而不是浮层，避免依赖具体主题底色；两种主题下都靠半透明灰自适应。 */
     #StrmGuardPage .sg-ms-btn {
         display: flex; align-items: center; gap: 8px; width: 100%; box-sizing: border-box;
@@ -1353,7 +1353,7 @@
         <div class="sg-sec">
             <h3>多版本合并（同媒体库内）</h3>
             <div class="sg-hint">
-                与神医助手同一套思路：<b>只合并「同一个媒体库里的同一部片 / 同一集」</b>，靠 tmdbid 归并，
+                只合并<b>同一个媒体库里的同一部片 / 同一集</b>：靠 tmdbid 归并，
                 文件名一个都不动——小雅 / CD2 按路径或哈希同步的库必须用这种方式，改名会被当成新文件重新下载。
             </div>
             <div class="sg-field">

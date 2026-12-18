@@ -73,7 +73,7 @@ namespace StrmGuard
                     DisplayName = "STRM Guard",
                     EmbeddedResourcePath = ns + ".Configuration.configurationpage.html",
                     IsMainConfigPage = true,
-                    // 和管理台里的「神医助手」一样进左侧边栏，不然只能从「插件」列表里点进去
+                    // 进左侧边栏主菜单，否则只能从「插件」列表里点进去
                     EnableInMainMenu = true,
                     MenuSection = "advanced",
                     MenuIcon = "video_settings"
