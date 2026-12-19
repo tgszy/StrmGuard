@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using MediaBrowser.Common.Configuration;
@@ -19,9 +19,17 @@ namespace StrmGuard
 
         /// <summary>
         /// Emby 的计划任务管理器，由 StrmGuardService 在启动时注入（插件构造函数拿不到它）。
-        /// 用途只有一个：保存配置后把「每日维护时间」同步到计划任务触发器上。
+        /// 用途现在只剩两件：① 升级后一次性清掉旧版本写进去的默认触发器；
+        /// ② 给「存储清理」找得到各任务上次运行时间（报表用）。
+        /// 本插件<b>不再主动添加任何触发器</b>——要定时跑什么，请到 Emby 的「计划任务」里自己加。
         /// </summary>
         internal static ITaskManager TaskManager { get; set; }
+
+        /// <summary>
+        /// Emby 的日志器，同样由 StrmGuardService 注入（BasePlugin 没有 Logger 属性）。
+        /// 只在启动期的清理动作里用到，没注入时静默跳过日志。
+        /// </summary>
+        internal static MediaBrowser.Model.Logging.ILogger Log { get; set; }
 
         /// <summary>
         /// Configuration 为空时的只读兜底。0.1.31 之前这里是每次 new 一个，
@@ -84,9 +92,13 @@ namespace StrmGuard
             var ns = GetType().Namespace;
             return new[]
             {
+                // 抽屉入口走这个名字：Emby 对配置页 HTML 的响应带 Cache-Control: public，
+                // 改了内容浏览器也可能继续用缓存里那份（实测硬刷都未必换掉），换 name 才能稳定拿到新页面。
+                // 0.1.31 收口：以前每改一次就新增一个名字，堆了 6 个页面 + 8 个脚本名；
+                // 现在只保留「当前名 + 上一发布版用过的名字」，其余全部删掉。
                 new PluginPageInfo
                 {
-                    Name = "configurationpage",
+                    Name = "strmguardpage8",
                     DisplayName = "STRM Guard",
                     EmbeddedResourcePath = ns + ".Configuration.configurationpage.html",
                     IsMainConfigPage = true,
@@ -98,19 +110,29 @@ namespace StrmGuard
                     EnableInMainMenu = true,
                     MenuIcon = "video_settings"
                 },
-                // 页面脚本：HTML 里 data-controller="__plugin/strmguardpagejs2" 指向这里。
-                // 两个名字都注册是为了兼容：Emby 用「插件版本号」当 js 的 cache buster，0.1.30 定版不升版本号，
-                // 老浏览器里缓存的旧 HTML 仍在请求 strmguardpagejs，只留新名会 404 白屏；新 HTML 则走 js2 取新脚本。
                 new PluginPageInfo
                 {
-                    Name = "strmguardpagejs2",
+                    // v0.1.31 发布版用的名字，留着给「升级前就开着页面、浏览器里缓存了旧 HTML」的场景兜底
+                    Name = "strmguardpage3",
+                    DisplayName = "STRM Guard",
+                    EmbeddedResourcePath = ns + ".Configuration.configurationpage.html",
+                    IsMainConfigPage = false,
+                    EnableInMainMenu = false
+                },
+                // 页面脚本：HTML 里 data-controller="__plugin/strmguardpagejs9" 指向这里。
+                // Emby 用「插件版本号」当 js 的 cache buster，不升版本号时同一个 URL 的内容变了
+                // 浏览器也不会重新拉（实测普通刷新都吃到旧脚本），所以每次改脚本换一个名字。
+                new PluginPageInfo
+                {
+                    Name = "strmguardpagejs10",
                     DisplayName = "STRM Guard",
                     EmbeddedResourcePath = ns + ".Configuration.configurationpage.js",
                     IsMainConfigPage = false
                 },
                 new PluginPageInfo
                 {
-                    Name = "strmguardpagejs",
+                    // 同上：给缓存了 v0.1.31 那个旧 HTML 的浏览器兜底
+                    Name = "strmguardpagejs5",
                     DisplayName = "STRM Guard",
                     EmbeddedResourcePath = ns + ".Configuration.configurationpage.js",
                     IsMainConfigPage = false
@@ -142,8 +164,8 @@ namespace StrmGuard
         }
 
         /// <summary>
-        /// 保存配置后把「每日维护时间」写进 Emby 计划任务的触发器。
-        /// 页面上的「应用」按钮走的就是这条链路：保存配置 → 这里重写触发器。
+        /// 保存配置。只落盘，不再顺手改计划任务触发器 ——
+        /// 0.1.31 之前这里会把「每日维护」的触发器按配置重写一遍，现在改成完全不碰。
         /// </summary>
         public override void UpdateConfiguration(BasePluginConfiguration configuration)
         {
@@ -155,17 +177,24 @@ namespace StrmGuard
             }
 
             base.UpdateConfiguration(configuration);
-            ApplyMaintenanceHour();
         }
 
         /// <summary>
-        /// 按配置里的 MaintenanceHour 重写「每日维护」任务的每日触发器。
-        /// 拿不到计划任务管理器时静默跳过（不影响配置本身已经保存）。
+        /// 一次性清掉旧版本写进去的默认触发器（0.1.31 及以前每个任务都自带每日/每 N 小时触发器）。
+        ///
+        /// 只做一次，靠配置里的 <c>TaskTriggersPurgedV1</c> 标记；清完之后用户在 Emby「计划任务」页
+        /// 自己加的触发器不会被本插件再动。清不干净（拿不到 TaskManager）时不打标记，下次启动再试。
         /// </summary>
-        public void ApplyMaintenanceHour()
+        public void PurgeLegacyTaskTriggers()
         {
             try
             {
+                var cfg = Configuration;
+                if (cfg != null && cfg.TaskTriggersPurgedV1)
+                {
+                    return;
+                }
+
                 var manager = TaskManager;
                 if (manager == null)
                 {
@@ -175,47 +204,65 @@ namespace StrmGuard
                 var workers = manager.ScheduledTasks;
                 if (workers == null)
                 {
+                    // 任务还没注册完（IService 构造早于任务扫描），下次启动再来
                     return;
                 }
 
-                var hour = 4;
+                var cleared = 0;
+                foreach (var worker in workers)
+                {
+                    if (worker == null)
+                    {
+                        continue;
+                    }
+
+                    var task = worker.ScheduledTask;
+                    if (task == null)
+                    {
+                        continue;
+                    }
+
+                    // 只动本插件自己的任务，别碰 Emby 自带的和别的插件的
+                    if (!string.Equals(task.Category, "STRM Guard", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    var triggers = worker.Triggers;
+                    if (triggers == null || triggers.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    worker.Triggers = new TaskTriggerInfo[0];
+                    worker.ReloadTriggerEvents();
+                    cleared++;
+                }
+
+                if (cfg != null)
+                {
+                    cfg.TaskTriggersPurgedV1 = true;
+                    base.UpdateConfiguration(cfg);
+                }
+
+                if (cleared > 0 && Log != null)
+                {
+                    Log.Info("STRM Guard: 已清空 {0} 个计划任务的默认触发器（以后只在 Emby 计划任务页手动配置）", cleared);
+                }
+            }
+            catch (Exception ex)
+            {
+                // 清不掉不影响插件本身；没打标记，下次启动继续尝试
                 try
                 {
-                    var cfg = Configuration;
-                    if (cfg != null)
+                    if (Log != null)
                     {
-                        hour = cfg.MaintenanceHour;
+                        Log.Warn("STRM Guard: 清理默认触发器失败 - {0}", ex.Message);
                     }
                 }
                 catch (Exception)
                 {
                 }
-
-                if (hour < 0 || hour > 23)
-                {
-                    hour = 4;
-                }
-
-                foreach (var worker in workers)
-                {
-                    if (worker == null || !(worker.ScheduledTask is StrmGuard.Tasks.StrmMaintenanceTask))
-                    {
-                        continue;
-                    }
-
-                    worker.Triggers = new[]
-                    {
-                        new TaskTriggerInfo
-                        {
-                            Type = TaskTriggerInfo.TriggerDaily,
-                            TimeOfDayTicks = TimeSpan.FromHours(hour).Ticks
-                        }
-                    };
-                    worker.ReloadTriggerEvents();
-                }
-            }
-            catch (Exception)
-            {
             }
         }
     }

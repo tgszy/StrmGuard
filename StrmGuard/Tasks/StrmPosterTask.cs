@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -70,15 +70,10 @@ namespace StrmGuard.Tasks
 
         public IEnumerable<TaskTriggerInfo> GetDefaultTriggers()
         {
-            return new[]
-            {
-                new TaskTriggerInfo
-                {
-                    Type = TaskTriggerInfo.TriggerInterval,
-                    IntervalTicks = TimeSpan.FromHours(3).Ticks,
-                    MaxRuntimeTicks = TimeSpan.FromHours(1).Ticks
-                }
-            };
+            // 0.1.31：故意不给默认触发器。插件注册的 8 个任务全部改成「手动触发」，
+            // 需要定时跑请到 Emby → 计划任务 → 「STRM Guard」分类下自己加触发器。
+            // 插件自己不写触发器，就不会在升级后偷偷跑起来占带宽。
+            return new TaskTriggerInfo[0];
         }
 
         public async Task Execute(CancellationToken cancellationToken, IProgress<double> progress)

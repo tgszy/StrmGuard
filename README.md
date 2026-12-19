@@ -3,14 +3,14 @@
 > 给 **Emby** 用的 `.strm` / 网盘库治理插件：把入库、探测、刮削、字幕、补图这些对外发请求的动作收进一道可控的闸门，
 > 让网盘库不被风控、让几千条 strm 快速入库、让中文元数据真的刮得到。
 
-版本 **0.1.31** ｜ 目标框架 `netstandard2.0` ｜ 一套源码三目标编译 ｜ 支持 Emby **4.9 / 4.10**
+版本 **0.1.32** ｜ 目标框架 `netstandard2.0` ｜ 一套源码三目标编译 ｜ 支持 Emby **4.9 / 4.10**
 
 | 你的 Emby 版本 | 装哪个包 |
 |---|---|
-| 4.10.1.0 / 4.10.2.0 / 4.10.3.0 | `StrmGuard-0.1.31-4.10.2.0.zip` |
-| 4.9.1.x | `StrmGuard-0.1.31-4.9.1.90.zip` |
-| **4.9.0.x（含 4.9.0.38、xiaoya 改版）** | **`StrmGuard-0.1.31-4.9.0.38.zip`**（装 4.9.1.90 包会报 `Could not load MediaBrowser.Controller, Version=4.9.1.90`） |
-| 4.8.x | `StrmGuard-0.1.31-4.9.1.90.zip`（能加载，服务端优化里的连接数项会自动跳过） |
+| 4.10.1.0 / 4.10.2.0 / 4.10.3.0 | `StrmGuard-0.1.32-4.10.2.0.zip` |
+| 4.9.1.x | `StrmGuard-0.1.32-4.9.1.90.zip` |
+| **4.9.0.x（含 4.9.0.38、xiaoya 改版）** | **`StrmGuard-0.1.32-4.9.0.38.zip`**（装 4.9.1.90 包会报 `Could not load MediaBrowser.Controller, Version=4.9.1.90`） |
+| 4.8.x | `StrmGuard-0.1.32-4.9.1.90.zip`（能加载，服务端优化里的连接数项会自动跳过） |
 
 三个包内容完全一致，区别只在编译时引用的 Emby 程序集版本。包名后缀就是它对应的服务端版本号。
 
@@ -62,11 +62,17 @@
 | 批量改库设置 | 页面按钮 | 多选库后一键开实时监控 / TMDb / 原生多版本合并 / 字幕语言 | 写回 Emby `LibraryOptions` |
 | 网盘闸门 | 恒开 | 全局限速 + 并发 + 熔断，`/StrmGuard/Status` 可查 | 域名请求统计 |
 
-定时任务在 Emby 后台 → 计划任务，分类 `STRM Guard`：增量入库 30 分钟、探测 2 小时、旁车 6 小时、刮削 1 小时、
-补图 3 小时、字幕 2 小时、多版本 12 小时、每日维护默认 04:00（首页「播放感知与每日维护」里改时间 + 点「应用」即可，不用去计划任务页）。
+**8 个计划任务注册后不带任何触发器，都是「手动触发」**。本插件不会在你装完之后自己跑起来占带宽。
+要用定时，去 Emby 后台 → 计划任务 → 分类 `STRM Guard`，点目标任务右侧的 `+` 加一条自己的触发器
+（例如「STRM 服务端优化与内存回收」每天 04:00）。自己加的触发器升级插件也不会被清掉。
+在「立即执行」里点按钮同样是手动跑一次。
 
 三个开关默认是关的，需要时自己打开：**有人在看时不干活**（`PauseOnPlayback`）、**每日维护任务**（`EnableMaintenance`）、
 **媒体信息旁车**（`EnableMediaInfoCache`）。前两个只是行为保护，不需要额外成本；旁车会往媒体库目录里多写一批 xml。
+
+插件的缓存与日志有上限：体检报告 / 多版本 CSV 默认留 30 天，`/config/data/StrmGuard` 总计超过 200 MB 就从最旧的报告往前删，
+豆瓣缓存超过 20000 条按最久未访问淘汰，写盘残留的 `*.tmp` 超过 1 小时自动清。「服务端优化」页的「存储与缓存清理」
+能看到当前占用，也能一键立即清理或按上限强制清理。`state.xml`（条目状态库）永不自动删除。
 
 ## 四、安装
 
@@ -84,11 +90,11 @@ plugins/build-info.txt                       ← 记录自己是 4.9.0.38 / 4.9.
 ### 4.1 Docker
 
 ```bash
-pkg=StrmGuard-0.1.31-4.10.2.0        # 4.9.0.x 用 4.9.0.38，4.9.1/4.8 用 4.9.1.90
+pkg=StrmGuard-0.1.32-4.10.2.0        # 4.9.0.x 用 4.9.0.38，4.9.1/4.8 用 4.9.1.90
 docker cp $pkg/StrmGuard.dll emby:/config/plugins/
 docker cp $pkg/System.Text.Encoding.CodePages.dll emby:/config/plugins/
 docker restart emby
-docker logs --tail 80 emby | grep -i strmguard    # 应看到 Loading StrmGuard, Version=0.1.31.0
+docker logs --tail 80 emby | grep -i strmguard    # 应看到 Loading StrmGuard, Version=0.1.32.0
 ```
 
 部分改版镜像（如 xiaoya 4.9）的 programdata 不在 `/config`，`docker cp` 会报找不到路径，改用标准输入灌进去：
@@ -104,7 +110,7 @@ docker exec -i emby sh -c 'cat > /config/plugins/StrmGuard.dll' < $pkg/StrmGuard
 ```powershell
 Stop-Service -Name EmbyServer -ErrorAction SilentlyContinue
 $dst = Join-Path $env:APPDATA 'Emby-Server\programdata\plugins'
-Copy-Item .\StrmGuard-0.1.31-4.10.2.0\*.dll $dst -Force
+Copy-Item .\StrmGuard-0.1.32-4.10.2.0\*.dll $dst -Force
 Start-Service -Name EmbyServer
 ```
 

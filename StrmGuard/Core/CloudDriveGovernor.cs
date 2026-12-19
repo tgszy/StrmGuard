@@ -44,6 +44,9 @@ namespace StrmGuard.Core
         private readonly Dictionary<string, HostState> _hosts =
             new Dictionary<string, HostState>(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>本轮计数的起点（进程启动时间或上次「清空计数」的时间），用来在页面上标统计范围。</summary>
+        private long _statsStartTicks = DateTime.UtcNow.Ticks;
+
         private readonly ILogger _logger;
 
         public CloudDriveGovernor(ILogger logger)
@@ -394,6 +397,46 @@ namespace StrmGuard.Core
                     }
                 }
             }
+        }
+
+        /// <summary>本轮计数的起始时间（进程启动或上次清空）。</summary>
+        public DateTime StatsStartedUtc
+        {
+            get { return new DateTime(Interlocked.Read(ref _statsStartTicks), DateTimeKind.Utc); }
+        }
+
+        /// <summary>
+        /// 清空每个域名的发起/经代理/失败/熔断次数，并把本轮起点拨到现在。
+        /// 顺带把冷静期与连续失败数一起放行 —— 页面上的「清空计数」是给人看的统计归零，
+        /// 但留着旧的冷静期会让计数归零后依旧全拒，反而更难排查，所以一并清掉。
+        /// </summary>
+        public int ResetCounters()
+        {
+            var now = DateTime.UtcNow.Ticks;
+            var cleared = 0;
+
+            lock (_hosts)
+            {
+                foreach (var state in _hosts.Values)
+                {
+                    Interlocked.Exchange(ref state.TotalRequests, 0);
+                    Interlocked.Exchange(ref state.TotalProxied, 0);
+                    Interlocked.Exchange(ref state.TotalFailures, 0);
+                    Interlocked.Exchange(ref state.TotalTrips, 0);
+                    Interlocked.Exchange(ref state.CooldownUntilTicks, 0);
+
+                    lock (state.Sync)
+                    {
+                        state.ConsecutiveFailures = 0;
+                        state.LastError = "";
+                    }
+
+                    cleared++;
+                }
+            }
+
+            Interlocked.Exchange(ref _statsStartTicks, now);
+            return cleared;
         }
     }
 

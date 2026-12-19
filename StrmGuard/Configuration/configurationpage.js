@@ -76,7 +76,7 @@ define([], function () {
             'WriteClearlogo', 'OutboundProxyEnabled', 'ScrapeSkipLocalNfo', 'EnableEpisodeGroup',
             'TmdbKeyPoolEnabled', 'OpenSubtitlesKeyPoolEnabled', 'FanartKeyPoolEnabled', 'OmdbKeyPoolEnabled',
             'DoubanIdentityPoolEnabled', 'DoubanOnlyWhenMissing',
-            'EnablePinyinSort', 'PinyinSortOverwrite'];
+            'EnablePinyinSort', 'PinyinSortOverwrite', 'StorageCleanupEnabled'];
         // 每个数字框的合法区间，与服务端 PluginConfiguration.Sanitize() 的夹值一一对应。
         // 好处：越界值在输入框失焦时就被纠回来，不会等到保存后才发现「填了 999 实际生效 600」。
         var fieldRanges = {
@@ -103,7 +103,9 @@ define([], function () {
             MediaInfoCachePerRun: [1, 20000],
             PosterFillPerRun: [1, 20000],
             DoubanPerMinute: [1, 120],
-            MaintenanceHour: [0, 23]
+            StorageReportKeepDays: [1, 3650],
+            StorageMaxMb: [10, 10240],
+            DoubanMaxEntries: [100, 500000]
         };
 
         function bindFieldRanges() {
@@ -154,7 +156,7 @@ define([], function () {
             'StrictHostRequestsPerMinute', 'PerHostConcurrency', 'RequestTimeoutMs', 'BreakerFailureThreshold',
             'BreakerCooldownSeconds', 'QuietHoursStartHour', 'QuietHoursEndHour', 'ProbePerMinute',
             'ProbeMaxPerRun', 'ProbeTimeoutSeconds', 'ProbeRetryHours', 'ScrapePerMinute', 'ScrapeConcurrency', 'ScrapeMaxPerRun', 'ScrapeSeriesPerRun', 'ScrapeSeriesRetryHours', 'EpisodeGroupType', 'SubtitlePerMinute', 'MediaInfoCachePerRun', 'PosterFillPerRun',
-            'DoubanPerMinute', 'MaintenanceHour'];
+            'DoubanPerMinute', 'StorageReportKeepDays', 'StorageMaxMb', 'DoubanMaxEntries'];
         var textFields = ['StrmRoots', 'ExcludeFolders', 'StrictHosts', 'TmdbApiKey', 'TmdbLanguage',
             'TmdbFallbackLanguage', 'PosterSize', 'BackdropSize', 'OpenSubtitlesApiKey',
             'SubtitleLanguages',
@@ -292,8 +294,16 @@ define([], function () {
 
         // ─────────────── 服务端优化 + 运行状态 ───────────────
 
+        // 上一次渲染的 hosts 快照。0.1.31 修：以前存在 tbody 的 data-key 属性上，
+        // 但 Emby 的视图重进/重注入会让同一个 tbody 被新旧两套页面逻辑同时摸，
+        // 属性对不上就会出现「占位行 + 数据行同时留着」。改成闭包变量自己记，谁渲染谁负责。
+        var sgHostKey = null;
+
         function refreshStatus() {
+            // 带时间戳：/StrmGuard/Status 的响应没有 Cache-Control/ETag，浏览器会按启发式缓存整份 JSON，
+            // 结果「清空计数」「跑完任务」之后页面还显示旧数据，看着像没生效。
             var url = ApiClient.getUrl('StrmGuard/Status');
+            url += (url.indexOf('?') >= 0 ? '&' : '?') + '_=' + new Date().getTime();
             ApiClient.getJSON(url).then(function (data) {
                 var t = data.totals || {};
                 var totals = $id('sgTotals');
@@ -304,14 +314,31 @@ define([], function () {
                         '｜静默时段' + ((data.quietHours && data.quietHours.active) ? '生效中' : '未生效');
                 }
 
+                var win = $id('sgHostWindow');
+                if (win) {
+                    var c = data.counters || null;
+                    // 轮询每 20 秒会来一次，文案没变就不动，免得秒针一样地闪。
+                    var winTxt = c
+                        ? ('本轮统计范围：' + c.startLocal + (c.tzOffset ? '（UTC' + c.tzOffset + '）' : '') +
+                            ' 起 → ' + c.nowLocal + '（已累计 ' + c.hours + ' 小时，Emby 重启或点「清空计数」后重新开始）')
+                        : '';
+                    if (win.textContent !== winTxt) { win.textContent = winTxt; }
+                }
+
                 var tbody = $id('sgHosts');
                 if (!tbody) { return; }
                 // 轮询是定时的，数据没变就别重建 DOM，否则正在看表的时候行会被反复替换（选中、滚动位置都会丢）
                 var hosts = data.hosts || [];
                 var hostKey = JSON.stringify(hosts);
-                if (tbody.getAttribute('data-key') === hostKey) { return; }
-                tbody.setAttribute('data-key', hostKey);
-                tbody.innerHTML = sgClean('');
+                if (sgHostKey === hostKey) { return; }
+                sgHostKey = hostKey;
+                while (tbody.firstChild) { tbody.removeChild(tbody.firstChild); }
+                if (!hosts.length) {
+                    // 重启后、清空后、还没跑过任务时是空表，留一行说明比一片空白好排查
+                    var empty = document.createElement('tr');
+                    empty.innerHTML = sgClean('<td colspan="8">还没有请求记录。跑一次「立即执行」里的任务（或等定时任务触发）就会出现在这里。</td>');
+                    tbody.appendChild(empty);
+                }
                 hosts.forEach(function (h) {
                     var tr = document.createElement('tr');
                     tr.innerHTML = sgClean('<td>' + h.Host + '</td><td>' + h.LimitPerMinute + '</td><td>' + h.Requests +
@@ -473,6 +500,286 @@ define([], function () {
                 data: payload,
                 contentType: 'application/json'
             }).then(function (r) { return unwrapResult(r, 0); });
+        }
+
+        // ─────────────── 自定义抽屉栏（写进 Emby 的自定义 CSS） ───────────────
+        // 原理：抽屉每一项是 .navMenuOption，名字挂在内部 .navMenuOption-listItem-content 的 title 上，
+        // 所以后端用 :has([title="X"]) 生成 CSS 规则。清单不写死，直接扫当前这台机器真实渲染出来的抽屉，
+        // 这样 4.9 / 4.10 / 带小雅偏好设置的魔改镜像都能各列各的，不会出现点了没反应的死项。
+        // 读写都走插件自己的 /StrmGuard/Branding：Emby 的 /Branding/Configuration 前端拼出来会被改写成
+        // /emby/Brandinguration（404），而且它是整体替换，会连用户手写的 LoginDisclaimer 一起清掉。
+        var sgMenuHidden = [];
+        var sgMenuTimer = null;
+
+        function sgEsc(v) {
+            return String(v === null || v === undefined ? '' : v)
+                .replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+                .replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+
+        function sgHeadText(text) {
+            // 分组标题节点的 textContent 会带上展开箭头的图标名（expand_more 之类），去掉再 trim
+            return (text || '')
+                .replace(/expand_more|expand_less|keyboard_arrow_up|keyboard_arrow_down/g, '')
+                .replace(/\s+/g, ' ').trim();
+        }
+
+        // 扫当前页面里真实存在的抽屉项，按分组建好清单
+        function sgScanDrawer() {
+            var root = document.querySelector('.navDrawer') || document;
+            var groups = [];
+            var loose = [];
+            var hit = {};
+
+            Array.prototype.forEach.call(root.querySelectorAll('.navDrawerCollapseSection'), function (sec) {
+                var head = sec.querySelector('.navDrawerSectionHeader') || sec.children[0];
+                var items = [];
+                Array.prototype.forEach.call(sec.querySelectorAll('.navMenuOption-listItem-content'), function (el) {
+                    var t = el.getAttribute('title');
+                    if (t) { items.push(t); }
+                });
+                if (items.length) {
+                    groups.push({ name: sgHeadText(head ? head.textContent : '') || '其它', items: items });
+                    items.forEach(function (t) { hit[t] = true; });
+                }
+            });
+
+            // 不在任何分组里的（首页 / 搜索这种顶部固定项）
+            Array.prototype.forEach.call(root.querySelectorAll('.navMenuOption'), function (el) {
+                if (el.closest && el.closest('.navDrawerCollapseSection')) { return; }
+                var t = el.querySelector('.navMenuOption-listItem-content');
+                var title = t ? t.getAttribute('title') : '';
+                if (title && !hit[title]) { loose.push(title); hit[title] = true; }
+            });
+
+            return { groups: groups, loose: loose };
+        }
+
+        function sgMenuMsgSet(text, warn) {
+            var n = $id('sgMenuMsg');
+            if (!n) { return; }
+            n.textContent = text || '';
+            if (warn) { n.classList.add('sg-warn'); } else { n.classList.remove('sg-warn'); }
+        }
+
+        function sgMenuRender() {
+            var box = $id('sgMenuGrid');
+            if (!box) { return; }
+
+            var data = sgScanDrawer();
+            var counts = {};
+            data.groups.forEach(function (g) { g.items.forEach(function (t) { counts[t] = (counts[t] || 0) + 1; }); });
+            data.loose.forEach(function (t) { counts[t] = (counts[t] || 0) + 1; });
+
+            var total = 0;
+            var html = '';
+
+            function addGroup(name, items) {
+                if (!items.length) { return; }
+                html += '<div class="sg-menu-group">' + sgEsc(name) + '（' + items.length + '）</div>';
+                items.forEach(function (t) {
+                    total++;
+                    var on = sgMenuHidden.indexOf(t) >= 0 ? ' checked' : '';
+                    var dupe = counts[t] > 1 ? '<span class="sg-menu-dupe" title="同名项共 ' + counts[t] + ' 处，勾上会一起隐藏">×' + counts[t] + '</span>' : '';
+                    html += '<label class="sg-menu-item"><input type="checkbox" data-sg-menu="' + sgEsc(t) + '"' + on + '>' +
+                        '<span title="' + sgEsc(t) + '">' + sgEsc(t) + '</span>' + dupe + '</label>';
+                });
+            }
+
+            addGroup('顶部固定项', data.loose);
+            data.groups.forEach(function (g) { addGroup(g.name, g.items); });
+
+            box.innerHTML = sgClean(html || '<div class="sg-menu-empty">没扫到抽屉项，点「重新读取」再试一次</div>');
+
+            var tip = $id('sgMenuTip');
+            if (tip) {
+                tip.textContent = total
+                    ? ('共扫到 ' + total + ' 个抽屉入口。带 ×N 的是同名项（N 处共用一个名字），勾上会一起隐藏；隐藏前请别把自己常用的一起藏掉。')
+                    : '';
+            }
+
+            if (!total && !sgMenuTimer) {
+                // 页面刚进来时抽屉可能还没渲染完，隔 1.5 秒补扫一次
+                sgMenuTimer = setTimeout(function () { sgMenuTimer = null; sgMenuRender(); }, 1500);
+            }
+
+            return total;
+        }
+
+        function sgMenuLoad() {
+            sgMenuRender();
+            ApiClient.getJSON(ApiClient.getUrl('StrmGuard/Branding')).then(function (d) {
+                sgMenuHidden = (d && d.hidden) ? d.hidden.slice() : [];
+                sgMenuRender();
+                sgMenuMsgSet(sgMenuHidden.length
+                    ? ('已读回 ' + sgMenuHidden.length + ' 个由本插件隐藏的入口')
+                    : '当前没有用本插件隐藏任何入口');
+            }, function () {
+                sgMenuMsgSet('读不到抽屉隐藏状态（StrmGuard/Branding 接口不可用），勾选状态可能不准', true);
+            });
+        }
+
+        function sgMenuChecked() {
+            var out = [];
+            $$('#sgMenuGrid input[data-sg-menu]').forEach(function (el) {
+                if (el.checked) { out.push(el.getAttribute('data-sg-menu')); }
+            });
+            return out;
+        }
+
+        function sgMenuApply() {
+            var titles = sgMenuChecked();
+            sgMenuMsgSet('写入中…');
+            serverPost('StrmGuard/Branding', { Hidden: titles }).then(function (r) {
+                if (r && r.ok === false) {
+                    sgMenuMsgSet('写入失败：' + (r.message || '服务端拒绝'), true);
+                    return;
+                }
+                sgMenuHidden = (r && r.hidden) ? r.hidden.slice() : titles.slice();
+                sgMenuRender();
+                sgMenuMsgSet((r && r.message) || ('已隐藏 ' + titles.length + ' 个入口，按 Ctrl+F5 刷新浏览器生效'));
+            }, function (err) {
+                sgMenuMsgSet('写入失败：' + ((err && err.message) || '接口不可用'), true);
+            });
+        }
+
+        function sgMenuSetAll(on) {
+            $$('#sgMenuGrid input[data-sg-menu]').forEach(function (el) { el.checked = on; });
+            sgMenuMsgSet(on ? '已全选，点「应用」写入' : '已全不选，点「应用」写回（等于清空本插件的隐藏规则）');
+        }
+
+        var menuAll = $id('sgMenuAll');
+        if (menuAll) { menuAll.onclick = function () { sgMenuSetAll(true); }; }
+
+        var menuNone = $id('sgMenuNone');
+        if (menuNone) { menuNone.onclick = function () { sgMenuSetAll(false); }; }
+
+        var menuApply = $id('sgMenuApply');
+        if (menuApply) { menuApply.onclick = sgMenuApply; }
+
+        var menuReload = $id('sgMenuReload');
+        if (menuReload) { menuReload.onclick = sgMenuLoad; }
+
+        sgMenuLoad();
+
+        // ─────────────── 存储与缓存清理 ───────────────
+        // 表格只读服务端算好的数字，前端不做任何估算 —— 目录大小必须让 C# 去遍历，
+        // 浏览器这边没有能力知道容器里的文件系统。
+        function sgStorageMsg(text, warn) {
+            var node = $id('sgStorageMsg');
+            if (!node) { return; }
+            node.textContent = text || '';
+            if (warn) { node.classList.add('sg-warn'); } else { node.classList.remove('sg-warn'); }
+        }
+
+        function sgStorageCell(text) {
+            var td = document.createElement('td');
+            td.textContent = text == null ? '' : String(text);
+            return td;
+        }
+
+        // 清理结果先存这里：清理完会立刻重新统计一次，如果不暂存，提示会被「统计时间 xx:xx」
+        // 这行汇总文字顶掉，用户点了按钮看不到任何结果。
+        var sgStorageResult = null;
+
+        function sgStorageRender(d) {
+            var tbody = $id('sgStorageRows');
+            if (!tbody) { return; }
+            var u = (d && d.usage) || {};
+
+            while (tbody.firstChild) { tbody.removeChild(tbody.firstChild); }
+
+            var rows = [
+                ['数据目录总计', (u.totalMb || 0) + ' MB', '—', '—', '上限由下面「数据目录总上限」控制'],
+                ['豆瓣元数据缓存', (u.doubanMb || 0) + ' MB', (u.doubanEntries || 0) + ' 条', (u.doubanExpired || 0) + ' 条',
+                    '命中缓存 30 天、查不到占位 7 天；超条数上限按最久未访问淘汰'],
+                ['体检/多版本报告', (u.reportMb || 0) + ' MB', (u.reportFiles || 0) + ' 个', (u.reportExpired || 0) + ' 个',
+                    '按保留天数过期删除，再按总上限从最旧的删'],
+                ['状态库 state.xml', (u.stateMb || 0) + ' MB', '—', '—', '永不自动删除（删了等于丢掉全部记录）'],
+                ['临时文件 *.tmp', '—', (u.tmpFiles || 0) + ' 个', (u.tmpFiles || 0) + ' 个', '超过 1 小时的写盘残骸自动清掉']
+            ];
+
+            rows.forEach(function (r) {
+                var tr = document.createElement('tr');
+                r.forEach(function (c) { tr.appendChild(sgStorageCell(c)); });
+                tbody.appendChild(tr);
+            });
+
+            var folder = $id('sgStorageFolder');
+            if (folder) { folder.textContent = u.dataFolder || '（未知）'; }
+
+            var cfg = (d && d.config) || {};
+            if (sgStorageResult) {
+                sgStorageMsg(sgStorageResult);
+                sgStorageResult = null;
+                return;
+            }
+
+            sgStorageMsg('清理开关：' + (cfg.enabled ? '开' : '关') +
+                '｜保留 ' + (cfg.keepDays || 0) + ' 天' +
+                '｜总上限 ' + (cfg.maxMb || 0) + ' MB' +
+                '｜豆瓣条目上限 ' + (cfg.doubanMaxEntries || 0) + ' 条' +
+                '｜统计时间 ' + new Date().toLocaleTimeString());
+        }
+
+        function sgStorageLoad() {
+            sgStorageMsg('统计中…');
+            var url = ApiClient.getUrl('StrmGuard/Storage');
+            url += (url.indexOf('?') >= 0 ? '&' : '?') + '_=' + new Date().getTime();
+            ApiClient.getJSON(url).then(function (d) {
+                sgStorageRender(d);
+            }, function () {
+                sgStorageMsg('读不到存储占用（StrmGuard/Storage 接口不可用）', true);
+            });
+        }
+
+        function sgStorageClean(aggressive) {
+            sgStorageMsg(aggressive ? '强制清理中…' : '清理中…');
+            serverPost('StrmGuard/Storage/Clean', { Aggressive: !!aggressive }).then(function (r) {
+                if (r && r.ok === false) {
+                    sgStorageMsg('清理失败：' + (r.message || '服务端拒绝'), true);
+                    return;
+                }
+                sgStorageResult = (r && r.message) || '清理完成';
+                sgStorageLoad();
+            }, function (err) {
+                sgStorageMsg('清理失败：' + ((err && err.message) || '接口不可用'), true);
+            });
+        }
+
+        var storageClean = $id('sgStorageClean');
+        if (storageClean) { storageClean.onclick = function () { sgStorageClean(false); }; }
+
+        var storageCleanAll = $id('sgStorageCleanAll');
+        if (storageCleanAll) {
+            storageCleanAll.onclick = function () {
+                if (!sgConfirm('强制清理会连未过期的缓存一起按上限淘汰，确定？', 'storage:cleanall')) {
+                    return;
+                }
+                sgStorageClean(true);
+            };
+        }
+
+        var storageReload = $id('sgStorageReload');
+        if (storageReload) { storageReload.onclick = sgStorageLoad; }
+
+        sgStorageLoad();
+
+        var hostReset = $id('sgHostReset');
+        if (hostReset) {
+            hostReset.onclick = function () {
+                if (!sgConfirm('确定清空所有域名的请求计数？计数会从 0 重新累计，冷静期与熔断状态也会一起放行。', 'hosts:reset')) {
+                    return;
+                }
+                setStatus('清空计数…');
+                serverPost('StrmGuard/Counters/Reset', {}).then(function (r) {
+                    setStatus((r && r.message) || '计数已清空');
+                    sgHostKey = null;
+                    refreshStatus();
+                }, function (err) {
+                    setStatus('清空失败：' + ((err && err.message) || '接口不可用'), 'warn');
+                });
+            };
         }
 
         var healthBtn = $id('sgHealthBtn');
@@ -658,8 +965,16 @@ define([], function () {
 
         var reloadBtn = $id('sgReload');
         if (reloadBtn) { reloadBtn.onclick = load; }
-        var statusBtn = $id('sgStatusBtn');
-        if (statusBtn) { statusBtn.onclick = refreshStatus; }
+        // sgStatusBtn 这个按钮在 0.1.31 改版时并掉了，留着空绑定只会在排查时误导人；
+        // 现在「域名请求计数」自带「刷新」按钮，另外补一个 20 秒的低频轮询，
+        // 因为 /Status 没有 ETag，触发轮询必须带时间戳（refreshStatus 里已加）。
+        var hostRefreshBtn = $id('sgHostRefresh');
+        if (hostRefreshBtn) { hostRefreshBtn.onclick = refreshStatus; }
+        if ($id('sgHosts')) { refreshStatus(); }
+        setInterval(function () {
+            if (document.hidden) { return; }
+            refreshStatus();
+        }, 20000);
 
         // ─────────────── 媒体库：一处模型，两处视图 ───────────────
         // sgScope = 服务端已保存的媒体库范围（空数组 = 全部库）。

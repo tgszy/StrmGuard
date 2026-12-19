@@ -55,6 +55,35 @@ namespace StrmGuard.Api
         public string What { get; set; }
     }
 
+    [Route("/StrmGuard/Counters/Reset", "POST", Summary = "清空域名请求计数（发起/经代理/失败/熔断）")]
+    public class ResetStrmGuardCounters : IReturn<object>
+    {
+    }
+
+    [Route("/StrmGuard/Branding", "GET", Summary = "读取 Emby 自定义 CSS 与本插件的抽屉隐藏项")]
+    public class GetStrmGuardBranding : IReturn<object>
+    {
+    }
+
+    [Route("/StrmGuard/Branding", "POST", Summary = "把抽屉隐藏项写进 Emby 自定义 CSS")]
+    public class SetStrmGuardBranding : IReturn<object>
+    {
+        /// <summary>要隐藏的抽屉项显示名（.navMenuOption 内部 title）。传空数组＝清空本插件的隐藏规则。</summary>
+        public List<string> Hidden { get; set; }
+    }
+
+    [Route("/StrmGuard/Storage", "GET", Summary = "插件数据目录占用（缓存/报告/状态库）")]
+    public class GetStrmGuardStorage : IReturn<object>
+    {
+    }
+
+    [Route("/StrmGuard/Storage/Clean", "POST", Summary = "立刻清理插件数据目录（过期缓存/超期报告/临时文件）")]
+    public class CleanStrmGuardStorage : IReturn<object>
+    {
+        /// <summary>true = 连同未过期的缓存一起按上限淘汰（默认 false，只删过期的）。</summary>
+        public bool? Aggressive { get; set; }
+    }
+
     [Route("/StrmGuard/Server", "GET", Summary = "Emby 服务端体检（连接数/缓存/内存）")]
     public class GetStrmGuardServer : IReturn<object>
     {
@@ -281,15 +310,39 @@ namespace StrmGuard.Api
             _jsonSerializer = jsonSerializer;
 
             // 0.1.31：插件构造函数注入不到 ITaskManager，这里交给 Plugin，
-            // 保存配置时用它把「每日维护时间」同步到计划任务触发器（页面上那个「应用」按钮）。
+            // 用途只剩「升级后一次性清掉旧版本写进去的默认触发器」，之后不再主动添加任何触发器。
             Plugin.TaskManager = taskManager;
+            Plugin.Log = _logger;
             try
             {
                 var plugin = Plugin.Instance;
                 if (plugin != null)
                 {
-                    plugin.ApplyMaintenanceHour();
+                    plugin.PurgeLegacyTaskTriggers();
                 }
+            }
+            catch (Exception)
+            {
+            }
+
+            // 启动 60 秒后再做一次存储家政：避开启动高峰（Emby 这时在建库、扫插件），
+            // 而且此时各任务的触发器状态已经稳定。失败只写日志，不影响启动。
+            try
+            {
+                Task.Run(async () =>
+                {
+                    try
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(60)).ConfigureAwait(false);
+                        StrmGuard.Core.StorageJanitor.CleanIfEnabled(
+                            Plugin.Instance == null ? null : Plugin.Instance.PluginDataFolder,
+                            Plugin.Settings,
+                            _logger);
+                    }
+                    catch (Exception)
+                    {
+                    }
+                });
             }
             catch (Exception)
             {
@@ -337,7 +390,7 @@ namespace StrmGuard.Api
                 { "多源：豆瓣/OMDb/Fanart", (cfg.EnableDouban ? "豆" : "-") + (cfg.EnableOmdb ? "O" : "-") + (cfg.EnableFanart ? "F" : "-") },
                 { "有人在看时让路", cfg.PauseOnPlayback },
                 { "每日维护", cfg.EnableMaintenance },
-                { "每日维护时间", cfg.MaintenanceHour + ":00" },
+                { "存储清理", cfg.StorageCleanupEnabled ? ("保留 " + cfg.StorageReportKeepDays + " 天 / 上限 " + cfg.StorageMaxMb + " MB") : "关" },
                 { "域名限速（次/分）", cfg.PerHostRequestsPerMinute },
                 { "域名并发", cfg.PerHostConcurrency },
                 { "刮削限速（次/分）", cfg.ScrapePerMinute },
@@ -521,6 +574,17 @@ namespace StrmGuard.Api
                     subtitled = records.Count(r => r.LastSubtitleUtcTicks > 0)
                 },
                 hosts = runtime.Governor.Snapshot(),
+                counters = new
+                {
+                    startUtc = runtime.Governor.StatsStartedUtc.ToString("yyyy-MM-dd HH:mm:ss"),
+                    startLocal = runtime.Governor.StatsStartedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"),
+                    nowLocal = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                    // 官方镜像默认是 UTC 时区，界面上的「本地时间」会和用户墙上时钟差几小时，
+                    // 不带偏移量就会被当成 bug 报回来，所以把服务器真实偏移一起给出去。
+                    tzOffset = (DateTimeOffset.Now.Offset < TimeSpan.Zero ? "-" : "+")
+                        + DateTimeOffset.Now.Offset.Duration().ToString(@"hh\:mm"),
+                    hours = Math.Round((DateTime.UtcNow - runtime.Governor.StatsStartedUtc).TotalHours, 1)
+                },
                 outboundProxy = new
                 {
                     enabled = cfg.OutboundProxyEnabled,
@@ -2479,6 +2543,247 @@ namespace StrmGuard.Api
 
             _logger.Info("STRM Guard: 重置 {0}，影响 {1} 条记录", what, affected);
             return new { ok = true, reset = what, affected };
+        }
+
+        public object Post(ResetStrmGuardCounters request)
+        {
+            var runtime = StrmGuardRuntime.Current;
+            runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.PluginDataFolder);
+
+            var cleared = runtime.Governor.ResetCounters();
+            var since = runtime.Governor.StatsStartedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+
+            _logger.Info("STRM Guard: 域名请求计数已清空（{0} 个域名），本轮起点 {1}", cleared, since);
+
+            return new
+            {
+                ok = true,
+                cleared,
+                since,
+                message = "已清空 " + cleared + " 个域名的计数，本轮从 " + since + " 开始重新累计"
+            };
+        }
+
+        // ─────────────── 自定义抽屉栏：写 Emby 的自定义 CSS ───────────────
+        // 为什么不直接让前端 POST /Branding/Configuration：那是 Emby 自己的 API，
+        // 走前端 getUrl 拼接时路径会被改写（实测变成 /emby/Brandinguration，404），
+        // 而且它整体替换 Branding 配置，容易把用户手写的 LoginDisclaimer 一起清空。
+        // 这里改成插件自己读写 IConfigurationManager 的 "branding" 节点（即 config/branding.xml），
+        // 只替换本插件自己生成的那一段，其它内容原样保留。
+        private const string BrandingKey = "branding";
+        private const string BrandingBegin = "/* ===== STRM Guard 抽屉隐藏 begin（插件生成，请勿手改本段） ===== */";
+        private const string BrandingEnd = "/* ===== STRM Guard 抽屉隐藏 end ===== */";
+
+        private MediaBrowser.Model.Branding.BrandingOptions GetBrandingOptions()
+        {
+            try
+            {
+                return _configManager.GetConfiguration(BrandingKey) as MediaBrowser.Model.Branding.BrandingOptions;
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn("STRM Guard: 读取 branding 配置失败：" + ex.Message);
+                return null;
+            }
+        }
+
+        private string GetBrandingCss()
+        {
+            var opt = GetBrandingOptions();
+            return opt == null ? string.Empty : (opt.CustomCss ?? string.Empty);
+        }
+
+        private static string StripBrandingBlock(string css)
+        {
+            var s = css ?? string.Empty;
+            var i = s.IndexOf(BrandingBegin, StringComparison.Ordinal);
+            if (i < 0)
+            {
+                return s.TrimEnd();
+            }
+
+            var j = s.IndexOf(BrandingEnd, i, StringComparison.Ordinal);
+            if (j < 0)
+            {
+                return s.Substring(0, i).TrimEnd();
+            }
+
+            return (s.Substring(0, i) + s.Substring(j + BrandingEnd.Length)).TrimEnd();
+        }
+
+        private static List<string> ParseBrandingHidden(string css)
+        {
+            var list = new List<string>();
+            var s = css ?? string.Empty;
+            var i = s.IndexOf(BrandingBegin, StringComparison.Ordinal);
+            if (i < 0)
+            {
+                return list;
+            }
+
+            var j = s.IndexOf(BrandingEnd, i, StringComparison.Ordinal);
+            var seg = j < 0 ? s.Substring(i) : s.Substring(i, j - i);
+            foreach (System.Text.RegularExpressions.Match m in
+                System.Text.RegularExpressions.Regex.Matches(seg, "title=\"([^\"]+)\""))
+            {
+                var name = m.Groups[1].Value;
+                if (!string.IsNullOrWhiteSpace(name) && !list.Contains(name))
+                {
+                    list.Add(name);
+                }
+            }
+
+            return list;
+        }
+
+        private static string BuildBrandingBlock(List<string> titles)
+        {
+            if (titles == null || titles.Count == 0)
+            {
+                return string.Empty;
+            }
+
+            var sb = new StringBuilder();
+            sb.Append(BrandingBegin).Append('\n');
+            for (var k = 0; k < titles.Count; k++)
+            {
+                sb.Append(".navMenuOption:has(.navMenuOption-listItem-content[title=\"")
+                  .Append(titles[k].Replace("\"", "\\\""))
+                  .Append("\"])");
+                sb.Append(k == titles.Count - 1 ? "\n" : ",\n");
+            }
+
+            sb.Append("{ display: none !important; }\n");
+            sb.Append(BrandingEnd);
+            return sb.ToString();
+        }
+
+        public object Get(GetStrmGuardBranding request)
+        {
+            var css = GetBrandingCss();
+            return new { ok = true, hidden = ParseBrandingHidden(css), length = css.Length };
+        }
+
+        public object Post(SetStrmGuardBranding request)
+        {
+            var titles = (request == null || request.Hidden == null)
+                ? new List<string>()
+                : request.Hidden
+                    .Where(t => !string.IsNullOrWhiteSpace(t))
+                    .Select(t => t.Trim())
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+
+            var current = GetBrandingCss();
+            var merged = StripBrandingBlock(current);
+            var block = BuildBrandingBlock(titles);
+
+            var css = block.Length == 0
+                ? merged
+                : (merged.Length == 0 ? block + "\n" : merged + "\n\n" + block + "\n");
+
+            var opt = GetBrandingOptions();
+            if (opt == null)
+            {
+                return new { ok = false, message = "读不到 Emby 的 branding 配置，改不了自定义 CSS（版本差异）" };
+            }
+
+            opt.CustomCss = css;
+            _configManager.SaveConfiguration(BrandingKey, opt);
+
+            _logger.Info("STRM Guard: 抽屉隐藏规则已写入，共 {0} 项", titles.Count);
+
+            return new
+            {
+                ok = true,
+                hidden = titles,
+                count = titles.Count,
+                message = titles.Count == 0
+                    ? "已清空本插件的隐藏规则（你手写的 CSS 保持不动），按 Ctrl+F5 刷新浏览器生效"
+                    : "已隐藏 " + titles.Count + " 个抽屉入口，按 Ctrl+F5 刷新浏览器生效（不用重启 Emby）"
+            };
+        }
+
+        /// <summary>插件数据目录占用：缓存、报告、状态库各占多少，给面板上的表格用。</summary>
+        public object Get(GetStrmGuardStorage request)
+        {
+            var plugin = Plugin.Instance;
+            var folder = plugin == null ? null : plugin.PluginDataFolder;
+            var cfg = Plugin.Settings;
+
+            var usage = StorageJanitor.Inspect(folder, cfg);
+            return new
+            {
+                ok = true,
+                usage = new
+                {
+                    dataFolder = usage.DataFolder,
+                    totalMb = usage.TotalMb,
+                    doubanMb = usage.DoubanMb,
+                    doubanEntries = usage.DoubanEntries,
+                    doubanExpired = usage.DoubanExpired,
+                    reportMb = usage.ReportMb,
+                    reportFiles = usage.ReportFiles,
+                    reportExpired = usage.ReportExpired,
+                    stateMb = usage.StateMb,
+                    tmpFiles = usage.TmpFiles
+                },
+                config = new
+                {
+                    enabled = cfg.StorageCleanupEnabled,
+                    keepDays = cfg.StorageReportKeepDays,
+                    maxMb = cfg.StorageMaxMb,
+                    doubanMaxEntries = cfg.DoubanMaxEntries
+                }
+            };
+        }
+
+        /// <summary>
+        /// 立刻跑一次存储清理。默认只删过期的（豆瓣 30 天 / 占位 7 天 / 报告按保留天数），
+        /// 传 aggressive=true 时连未过期的也按条数或总大小上限淘汰。
+        /// </summary>
+        public object Post(CleanStrmGuardStorage request)
+        {
+            var plugin = Plugin.Instance;
+            var folder = plugin == null ? null : plugin.PluginDataFolder;
+            var cfg = Plugin.Settings;
+            if (cfg == null)
+            {
+                return new { ok = false, message = "读不到插件配置" };
+            }
+
+            // 临时把阈值按「宽松 / 严格」切一下，避免为此再加一套重载
+            var originalKeep = cfg.StorageReportKeepDays;
+            var originalMax = cfg.StorageMaxMb;
+            var originalDouban = cfg.DoubanMaxEntries;
+            var aggressive = request != null && request.Aggressive == true;
+            try
+            {
+                if (!aggressive)
+                {
+                    // 非激进模式：保留天数和上限按配置走，但豆瓣不按条数强杀（只删过期的）
+                    cfg.DoubanMaxEntries = 0;
+                }
+
+                var result = StorageJanitor.Clean(folder, cfg, _logger);
+                return new
+                {
+                    ok = true,
+                    doubanRemoved = result.DoubanRemoved,
+                    reportsRemoved = result.ReportsRemoved,
+                    tmpRemoved = result.TmpRemoved,
+                    freedMb = result.FreedMb,
+                    elapsedMs = result.ElapsedMs,
+                    message = result.Message
+                };
+            }
+            finally
+            {
+                // 只改内存里的那份，不回写配置文件
+                cfg.StorageReportKeepDays = originalKeep;
+                cfg.StorageMaxMb = originalMax;
+                cfg.DoubanMaxEntries = originalDouban;
+            }
         }
     }
 }

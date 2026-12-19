@@ -54,23 +54,12 @@ namespace StrmGuard.Tasks
             get { return "STRM Guard"; }
         }
 
-        private static int ResolveHour()
-        {
-            var hour = Plugin.Settings.MaintenanceHour;
-            return hour < 0 || hour > 23 ? 4 : hour;
-        }
-
         public IEnumerable<TaskTriggerInfo> GetDefaultTriggers()
         {
-            var trigger = new TaskTriggerInfo
-            {
-                Type = TaskTriggerInfo.TriggerDaily,
-                // 0.1.31：时间改成可配（首页「播放感知与每日维护」里的下拉 + 应用按钮）
-            TimeOfDayTicks = TimeSpan.FromHours(ResolveHour()).Ticks,
-                MaxRuntimeTicks = TimeSpan.FromMinutes(30).Ticks
-            };
-
-            return new[] { trigger };
+            // 0.1.31：故意不给默认触发器。插件注册的 8 个任务全部改成「手动触发」，
+            // 需要定时跑请到 Emby → 计划任务 → 「STRM Guard」分类下自己加触发器。
+            // 插件自己不写触发器，就不会在升级后偷偷跑起来占带宽。
+            return new TaskTriggerInfo[0];
         }
 
         public Task Execute(CancellationToken cancellationToken, IProgress<double> progress)
@@ -113,6 +102,20 @@ namespace StrmGuard.Tasks
 
             _logger.Info("STRM Guard: 体检完成，工作集 {0} MB -> {1} MB，library.db {2} MB",
                 gc[0], gc[1], health.LibraryDbBytes / 1024 / 1024);
+
+            // 先做存储家政（清过期的豆瓣缓存、超期的报告、*.tmp 残骸），再写这次的报告，
+            // 这样报告里能带上清理结果，也不会刚写完就被自己的清理规则扫到。
+            // 默认开着（StorageCleanupEnabled），阈值在「服务端优化 → 存储与缓存清理」里改。
+            try
+            {
+                var cleaned = StrmGuard.Core.StorageJanitor.CleanIfEnabled(runtime.DataFolder, cfg, _logger);
+                report.AppendLine();
+                report.AppendLine("存储清理: " + cleaned.Message);
+            }
+            catch (Exception ex)
+            {
+                _logger.Debug("STRM Guard: 存储清理失败 - {0}", ex.Message);
+            }
 
             try
             {

@@ -1,11 +1,11 @@
 <!-- Emby 4.9 / 4.10 插件配置页（页面片段，不能带 <!DOCTYPE>/<html>/<head>/<body> 外壳）
      前端流程：approuter 原样注入 → viewmanager.normalizeNewView 取 [data-role=page] →
-     读 data-require / data-controller → require("__plugin/strmguardpagejs2")。
+     读 data-require / data-controller → require("__plugin/strmguardpagejs10")。
      6 个页签：StrmGuard / 媒体信息探测 / 刮削源管理 / 媒体库设置 / 服务端优化 / 实验性功能。
      颜色尽量用 inherit 与半透明边框，深色/浅色主题都不走样。 -->
 <div id="StrmGuardPage" data-role="page" class="page type-interior pluginConfigurationPage"
      data-title="STRM Guard"
-     data-controller="__plugin/strmguardpagejs2"
+     data-controller="__plugin/strmguardpagejs10"
      data-require="emby-input,emby-button,emby-checkbox,emby-select">
 <div data-role="content">
 <style>    /*
@@ -712,6 +712,62 @@
 
     #StrmGuardPage .sg-tblwrap th.sg-mode-th { width: 96px }
 
+    /* 存储清理表：2~4 列是短数字，不许折行，否则「1.14 MB」会被挤成两行 */
+    #StrmGuardPage .sg-storage-table th:nth-child(1),
+    #StrmGuardPage .sg-storage-table td:nth-child(1) { width: 23% }
+    #StrmGuardPage .sg-storage-table th:nth-child(2),
+    #StrmGuardPage .sg-storage-table td:nth-child(2),
+    #StrmGuardPage .sg-storage-table th:nth-child(3),
+    #StrmGuardPage .sg-storage-table td:nth-child(3),
+    #StrmGuardPage .sg-storage-table th:nth-child(4),
+    #StrmGuardPage .sg-storage-table td:nth-child(4) { width: 11%; white-space: nowrap }
+    #StrmGuardPage .sg-storage-table td:nth-child(5) { color: #8b8b8b; font-size: 0.92em }
+
+    /* 自定义抽屉栏：多列多行的勾选网格 */
+    #StrmGuardPage .sg-menu-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(186px, 1fr));
+        gap: 2px 18px;
+        align-items: center;
+        margin: 4px 0 10px 0;
+        padding: 10px 14px;
+        border: 1px solid rgba(128,128,128,.22);
+        border-radius: 10px;
+        background: rgba(128,128,128,.04);
+    }
+
+    #StrmGuardPage .sg-menu-group {
+        grid-column: 1 / -1;
+        margin: 9px 0 1px 0;
+        font-size: .78em;
+        letter-spacing: .05em;
+        opacity: .52;
+    }
+
+    #StrmGuardPage .sg-menu-group:first-child { margin-top: 0 }
+
+    #StrmGuardPage .sg-menu-item {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: .86em;
+        line-height: 2;
+        cursor: pointer;
+        min-width: 0;
+    }
+
+    #StrmGuardPage .sg-menu-item input { margin: 0; flex: none }
+
+    #StrmGuardPage .sg-menu-item > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+
+    #StrmGuardPage .sg-menu-dupe { opacity: .45; font-size: .84em; margin-left: 2px; flex: none }
+
+    #StrmGuardPage .sg-menu-empty { grid-column: 1 / -1; font-size: .84em; opacity: .55; padding: 3px 0 }
+
+    @media (max-width: 720px) {
+        #StrmGuardPage .sg-menu-grid { grid-template-columns: repeat(auto-fill, minmax(142px, 1fr)); gap: 2px 12px; padding: 9px 10px }
+    }
+
     #StrmGuardPage .sg-field.sg-missbox { display: block }
 
     #StrmGuardPage .sg-field.sg-missbox > .sg-label { display: block; margin: 0 0 6px 0 }
@@ -872,39 +928,13 @@
                 </div>
             </div>
             <div class="sg-field">
-                <label class="sg-label" for="MaintenanceHour">每日维护时间</label>
-                <div class="sg-actionrow">
-                    <select class="sg-select" id="MaintenanceHour">
-                        <option value="0">00:00</option>
-                        <option value="1">01:00</option>
-                        <option value="2">02:00</option>
-                        <option value="3">03:00</option>
-                        <option value="4">04:00</option>
-                        <option value="5">05:00</option>
-                        <option value="6">06:00</option>
-                        <option value="7">07:00</option>
-                        <option value="8">08:00</option>
-                        <option value="9">09:00</option>
-                        <option value="10">10:00</option>
-                        <option value="11">11:00</option>
-                        <option value="12">12:00</option>
-                        <option value="13">13:00</option>
-                        <option value="14">14:00</option>
-                        <option value="15">15:00</option>
-                        <option value="16">16:00</option>
-                        <option value="17">17:00</option>
-                        <option value="18">18:00</option>
-                        <option value="19">19:00</option>
-                        <option value="20">20:00</option>
-                        <option value="21">21:00</option>
-                        <option value="22">22:00</option>
-                        <option value="23">23:00</option>
-                    </select>
-                    <button type="button" class="sg-btn sg-btn-ghost" data-save>应用</button>
-                </div>
+                <label class="sg-label">每日维护的触发时间</label>
                 <div class="sg-hint">
-                    点「应用」＝保存配置，并<b>立刻</b>把 Emby 计划任务里「每日维护」的触发器改到这个整点，
-                    不用再去计划任务页面手动改时间。上面那个开关关着时，定了时间也不会执行。
+                    <b>本插件不再给计划任务加任何触发器</b>，8 个任务注册后都是「手动触发」，
+                    不会在你装完就自己跑起来占带宽。<br />
+                    需要每天自动体检，请到 <b>Emby → 计划任务 → 「STRM Guard」</b> 分类下，
+                    点「STRM 服务端优化与内存回收」右侧的 + 号，自己加一个「每天 04:00」之类的触发器。
+                    加了以后升级插件也不会被清掉。
                 </div>
             </div>
         </div>
@@ -1830,13 +1860,94 @@
         </div>
 
         <div class="sg-sec">
+            <h3>自定义抽屉栏</h3>
+            <div class="sg-hint">
+                勾选要藏起来的入口，插件会写进 Emby 的「自定义 CSS」，<b>保存后按 Ctrl+F5 刷新浏览器生效</b>（不用重启 Emby）。
+                只隐藏左侧抽屉里的入口，直接用 URL 访问仍然能打开，不是权限控制。
+                写入只替换插件自己那一段（带 STRM Guard 注释标记），你自己手写的 CSS 原样保留。
+            </div>
+            <div id="sgMenuGrid" class="sg-menu-grid"><div class="sg-menu-empty">读取抽屉清单…</div></div>
+            <div class="sg-toolbar">
+                <button type="button" class="sg-btn secondary" id="sgMenuAll">全选</button>
+                <button type="button" class="sg-btn secondary" id="sgMenuNone">全不选</button>
+                <button type="button" class="sg-btn secondary" id="sgMenuApply">应用</button>
+                <button type="button" class="sg-btn secondary" id="sgMenuReload">重新读取</button>
+            </div>
+            <div id="sgMenuMsg" class="sg-status"></div>
+            <div class="sg-hint" id="sgMenuTip"></div>
+        </div>
+
+        <div class="sg-sec">
+            <h3>存储与缓存清理</h3>
+            <div class="sg-hint">
+                插件产生的文件全在 <b>数据目录</b> 里，分三类：<b>state.xml</b>（每条 strm 的状态，跟媒体库走，有界）、
+                <b>douban/</b>（豆瓣元数据缓存，一部片一个目录）、
+                <b>server-health-*.txt</b> 与 <b>multiversion-*.csv</b>（每次跑一份的报告）。
+                后两类<b>不设上限会一直涨</b>，长期挂机能吃掉几 GB；这里给它们定阈值。
+                <br />
+                清理分三档：<b>过期先删</b>（豆瓣命中 30 天 / 查不到占位 7 天 / 报告按下面的保留天数）→
+                <b>超上限再按最旧淘汰</b> → <b>顺手删掉写盘中断留下的 *.tmp</b>。
+                <b>只删本插件自己生成的中间产物</b>，不碰 state.xml，也不碰媒体库里的旁车文件。
+            </div>
+            <div class="sg-tblwrap">
+                <table class="sg-table sg-storage-table">
+                    <thead><tr><th>项目</th><th>占用</th><th>数量</th><th>已过期</th><th>处理规则</th></tr></thead>
+                    <tbody id="sgStorageRows"><tr><td colspan="5">读取中…</td></tr></tbody>
+                </table>
+            </div>
+            <div class="sg-hint" style="margin-top:6px">数据目录：<span id="sgStorageFolder">（读取中）</span></div>
+            <div class="sg-field">
+                <label class="sg-switch"><input type="checkbox" id="StorageCleanupEnabled" /><span>自动清理（插件启动 60 秒后、每日维护任务里各跑一次）</span></label>
+                <div class="sg-hint">
+                    <b>默认开启。</b>只在后台删本插件自己的过期缓存与旧报告，不占 CPU、不占网盘带宽，关掉后只能手动点下面的「立即清理」。
+                </div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="StorageReportKeepDays">报告保留天数</label>
+                <input type="number" class="sg-num" id="StorageReportKeepDays" min="1" />
+                <div class="sg-hint">参考值 30 天。体检报告和多版本 CSV 超过这个天数直接删；排障期想看久一点就调大。</div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="StorageMaxMb">数据目录总上限（MB）</label>
+                <input type="number" class="sg-num" id="StorageMaxMb" min="10" />
+                <div class="sg-hint">
+                    参考值 200 MB。报告 + 豆瓣缓存 + state.xml 加起来超过它时，<b>从最旧的报告开始删</b>，
+                    直到回到线下。state.xml 永远不删（删了就丢全部状态）。
+                </div>
+            </div>
+            <div class="sg-field">
+                <label class="sg-label" for="DoubanMaxEntries">豆瓣缓存条目上限</label>
+                <input type="number" class="sg-num" id="DoubanMaxEntries" min="100" />
+                <div class="sg-hint">
+                    参考值 20000 条（约 300 MB）。超了先淘汰「查不到」的占位，再按最久未访问淘汰命中缓存。
+                    库小的话调到 5000 就够，一部片大约 15 KB。
+                </div>
+            </div>
+            <div class="sg-toolbar">
+                <button type="button" class="sg-btn secondary" id="sgStorageClean">立即清理（只删过期的）</button>
+                <button type="button" class="sg-btn secondary" id="sgStorageCleanAll">强制清理（按上限淘汰）</button>
+                <button type="button" class="sg-btn secondary" id="sgStorageReload">重新统计</button>
+            </div>
+            <div id="sgStorageMsg" class="sg-status"></div>
+        </div>
+
+        <div class="sg-sec">
             <h3>域名请求计数</h3>
             <div id="sgTotals" class="sg-status"></div>
+            <div id="sgHostWindow" class="sg-hint">统计范围读取中…</div>
             <div class="sg-tblwrap">
                 <table class="sg-table">
-                    <thead><tr><th>域名</th><th>限额/分</th><th>请求</th><th>经代理</th><th>失败</th><th>熔断</th><th>冷静期(s)</th><th>最后错误</th></tr></thead>
+                    <thead><tr><th>域名</th><th>限额/分</th><th>发起</th><th>经代理</th><th>失败</th><th>熔断</th><th>冷静期(s)</th><th>最后错误</th></tr></thead>
                     <tbody id="sgHosts"></tbody>
                 </table>
+            </div>
+            <div class="sg-toolbar">
+                <button type="button" class="sg-btn secondary" id="sgHostRefresh">刷新</button>
+                <button type="button" class="sg-btn secondary" id="sgHostReset">清空计数</button>
+            </div>
+            <div class="sg-hint">
+                「发起」是每真正发出一次请求就 +1，含失败和超时，不是成功次数；「经代理」是其中走了局域网代理的次数。
+                计数只放在内存里，Emby 重启后从零开始，也可随时手动清空。
             </div>
         </div>
 

@@ -41,8 +41,21 @@ namespace StrmGuard
     public bool PinyinSortOverwrite { get; set; } = false;
         public bool EnableMaintenance { get; set; } = false;   // 每日体检 + 内存回收（默认关，按需开）
 
-        /// <summary>每日维护的执行时间（0-23 点整），保存配置时会同步到 Emby 计划任务触发器。</summary>
-        public int MaintenanceHour { get; set; } = 4;
+        /// <summary>
+        /// 0.1.31：旧版本给 8 个任务都写了默认触发器，升级后一次性清空用的标记。
+        /// 清完置 true 并落盘，以后不再动用户在 Emby 计划任务页自己配的触发器。
+        /// </summary>
+        public bool TaskTriggersPurgedV1 { get; set; } = false;
+
+        // ───────────── 存储清理（0.1.31）─────────────
+        /// <summary>是否自动清理插件自己产生的缓存与报告文件（插件启动、每日维护、手动点按钮时执行）。</summary>
+        public bool StorageCleanupEnabled { get; set; } = true;
+        /// <summary>体检报告 / 多版本报告 / 各类 *.txt、*.csv、*.log 保留天数。</summary>
+        public int StorageReportKeepDays { get; set; } = 30;
+        /// <summary>插件数据目录总占用上限（MB），超了从最旧的报告开始删。</summary>
+        public int StorageMaxMb { get; set; } = 200;
+        /// <summary>豆瓣缓存条目数上限，超了按最久未访问淘汰。</summary>
+        public int DoubanMaxEntries { get; set; } = 20000;
         public bool EnableSourceOverride { get; set; } = false;// 播放源接管（beta）
 
         // ───────────── 播放感知 ─────────────
@@ -293,7 +306,9 @@ namespace StrmGuard
         /// </summary>
         public void Sanitize()
         {
-            MaintenanceHour = Clamp(MaintenanceHour, 0, 23);
+            StorageReportKeepDays = Clamp(StorageReportKeepDays, 1, 3650);
+            StorageMaxMb = Clamp(StorageMaxMb, 10, 10240);
+            DoubanMaxEntries = Clamp(DoubanMaxEntries, 100, 500000);
             InventoryBatchSize = Clamp(InventoryBatchSize, 10, 5000);
             InventoryBatchDelayMs = Clamp(InventoryBatchDelayMs, 0, 60000);
             PerHostRequestsPerMinute = Clamp(PerHostRequestsPerMinute, 1, 600);
