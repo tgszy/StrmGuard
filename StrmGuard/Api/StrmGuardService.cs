@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -2647,9 +2647,11 @@ namespace StrmGuard.Api
             sb.Append(BrandingBegin).Append('\n');
             for (var k = 0; k < titles.Count; k++)
             {
-                sb.Append(".navMenuOption:has(.navMenuOption-listItem-content[title=\"")
-                  .Append(titles[k].Replace("\"", "\\\""))
-                  .Append("\"])");
+                // 两种写法一起输出：4.10/4.9 的 title 挂在内层 listItem-content，
+                // 少数主题会直接挂在外层 .navMenuOption，用并集覆盖，换版本/换主题都不会失效。
+                var menuName = titles[k].Replace("\"", "\\\"");
+                sb.Append(".navMenuOption:has([title=\"").Append(menuName).Append("\"]), ")
+                  .Append(".navMenuOption[title=\"").Append(menuName).Append("\"]");
                 sb.Append(k == titles.Count - 1 ? "\n" : ",\n");
             }
 
@@ -2699,8 +2701,8 @@ namespace StrmGuard.Api
                 hidden = titles,
                 count = titles.Count,
                 message = titles.Count == 0
-                    ? "已清空本插件的隐藏规则（你手写的 CSS 保持不动），按 Ctrl+F5 刷新浏览器生效"
-                    : "已隐藏 " + titles.Count + " 个抽屉入口，按 Ctrl+F5 刷新浏览器生效（不用重启 Emby）"
+                    ? "已清空本插件的隐藏规则（你手写的 CSS 保持不动）。本页已即时生效；其它页面请按 Ctrl+Shift+R 硬刷新一次——普通 F5 会用浏览器缓存的旧规则"
+                    : "已隐藏 " + titles.Count + " 个抽屉入口。本页已即时生效；其它页面请按 Ctrl+Shift+R 硬刷新一次（不用重启 Emby）"
             };
         }
 

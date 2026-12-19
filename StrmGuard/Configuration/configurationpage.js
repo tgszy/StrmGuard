@@ -606,10 +606,27 @@ define([], function () {
             return total;
         }
 
+        // Emby 前端加载 Branding/Css.css 时带的是固定的 ?v=<服务器版本>：
+        // 插件改了 CSS 内容但 URL 不变，浏览器会一直复用缓存里的旧规则（实测普通刷新也不更新）。
+        // 这里在每次读取/应用之后，用带时间戳的新 URL 重新挂一份样式表，并摘掉 Emby 原来那份，
+        // 保证本页看到的规则一定等于服务端最新值——取消勾选也能立刻恢复显示。
+        function sgMenuPreview(titles) {
+            var base = String(ApiClient.getUrl('Branding/Css.css') || '').split('?')[0];
+            if (!base) { return; }
+            Array.prototype.forEach.call(document.querySelectorAll('link[rel="stylesheet"]'), function (l) {
+                if ((l.href || '').indexOf('Branding/Css') >= 0) { l.parentNode.removeChild(l); }
+            });
+            var link = document.createElement('link');
+            link.rel = 'stylesheet';
+            link.href = base + '?sgv=' + Date.now();
+            document.head.appendChild(link);
+        }
+
         function sgMenuLoad() {
             sgMenuRender();
             ApiClient.getJSON(ApiClient.getUrl('StrmGuard/Branding')).then(function (d) {
                 sgMenuHidden = (d && d.hidden) ? d.hidden.slice() : [];
+                sgMenuPreview(sgMenuHidden);
                 sgMenuRender();
                 sgMenuMsgSet(sgMenuHidden.length
                     ? ('已读回 ' + sgMenuHidden.length + ' 个由本插件隐藏的入口')
@@ -636,8 +653,9 @@ define([], function () {
                     return;
                 }
                 sgMenuHidden = (r && r.hidden) ? r.hidden.slice() : titles.slice();
+                sgMenuPreview(sgMenuHidden);
                 sgMenuRender();
-                sgMenuMsgSet((r && r.message) || ('已隐藏 ' + titles.length + ' 个入口，按 Ctrl+F5 刷新浏览器生效'));
+                sgMenuMsgSet((r && r.message) || ('已隐藏 ' + titles.length + ' 个入口。本页已即时生效；其它页面请按 Ctrl+Shift+R 硬刷新一次'));
             }, function (err) {
                 sgMenuMsgSet('写入失败：' + ((err && err.message) || '接口不可用'), true);
             });
