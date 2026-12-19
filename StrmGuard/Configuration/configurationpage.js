@@ -231,12 +231,91 @@ define([], function () {
             }
         });
 
+        // ─────────────── 按钮反馈气泡 ───────────────
+        // 以前只有每个区块自己的状态行，点「全选 / 选库 / 刷新」这类按钮时页面几乎没动静，
+        // 分不清是没点上还是已经执行了。这里给每个按钮都挂一条右下角提示：
+        // 点下去先报「在做什么」（run），完成后由 setStatus / sgXxxMsg 报结果（ok / err / warn）。
+        var sgToastLast = { text: '', at: 0 };
+        // 页面初始化阶段（自动读配置、自动扫抽屉）不弹气泡，否则一进来就糊一脸
+        var sgQuiet = true;
+        function sgToast(msg, kind) {
+            if (!msg) { return; }
+            var text = String(msg).replace(/\s+/g, ' ').trim();
+            if (!text) { return; }
+            var now = Date.now();
+            // 同一条消息 1.2 秒内只弹一次，连点不会刷屏
+            if (sgToastLast.text === text && now - sgToastLast.at < 1200) { return; }
+            sgToastLast.text = text;
+            sgToastLast.at = now;
+
+            var box = document.getElementById('sgToastBox');
+            if (!box) {
+                box = document.createElement('div');
+                box.id = 'sgToastBox';
+                document.body.appendChild(box);
+            }
+
+            var k = kind || 'ok';
+            // 同一类里「在做什么」只保留最新一条，避免堆积
+            if (k === 'run') {
+                Array.prototype.slice.call(box.querySelectorAll('.sg-toast.sg-run')).forEach(function (n) {
+                    box.removeChild(n);
+                });
+            }
+
+            var el = document.createElement('div');
+            el.className = 'sg-toast sg-' + k;
+            var ico = document.createElement('span');
+            ico.className = 'sg-toast-ico';
+            ico.textContent = ({ ok: '✓', err: '✕', warn: '!', run: '›' })[k] || '·';
+            var txt = document.createElement('span');
+            txt.className = 'sg-toast-txt';
+            txt.textContent = text;
+            el.appendChild(ico);
+            el.appendChild(txt);
+            box.appendChild(el);
+
+            while (box.children.length > 3) { box.removeChild(box.firstChild); }
+
+            var life = (k === 'err' || k === 'warn') ? 4200 : 2400;
+            setTimeout(function () {
+                el.style.transition = 'opacity .2s, transform .2s';
+                el.style.opacity = '0';
+                el.style.transform = 'translateY(4px)';
+                setTimeout(function () { if (el.parentNode) { el.parentNode.removeChild(el); } }, 220);
+            }, life);
+        }
+
+        // 按钮包装：统一先给「正在做什么」，异常也一定能落到提示上
+        function sgBind(btn, doing, fn) {
+            if (!btn) { return; }
+            btn.onclick = function (ev) {
+                if (doing) { sgToast(doing, 'run'); }
+                try {
+                    return fn.call(this, ev);
+                } catch (err) {
+                    sgToast((doing || '这个操作') + '失败：' + ((err && err.message) || err), 'err');
+                }
+            };
+        }
+
+        // 状态文字按语气归类：失败/错误红、提醒黄、进行中蓝、其它绿
+        function sgTone(text, tone) {
+            var t = String(text || '');
+            if (tone === 'warn') { return 'warn'; }
+            if (t.indexOf('失败') >= 0 || t.indexOf('错误') >= 0 || t.indexOf('不可用') >= 0) { return 'err'; }
+            if (/…$/.test(t)) { return 'run'; }
+            return 'ok';
+        }
+
         function setStatus(text, tone) {
             var node = $id('sgStatus');
             if (!node) { return; }
             node.textContent = text || '';
             if (tone === 'warn') { node.classList.add('sg-warn'); }
             else { node.classList.remove('sg-warn'); }
+            // 状态行同时弹一条气泡，保证「点了按钮一定有反馈」
+            if (!sgQuiet) { sgToast(text, sgTone(text, tone)); }
         }
 
         function load() {
@@ -435,8 +514,14 @@ define([], function () {
                 }
                 var warn = $id('sgHealthWarn');
                 if (warn) { warn.textContent = (d.warnings || []).join('；'); }
+                if (!sgQuiet) {
+                    sgToast('体检完成：' + (d.items || []).length + ' 项参数' +
+                        ((d.warnings || []).length ? ('，' + (d.warnings || []).length + ' 项提醒') : ''),
+                        (d.warnings || []).length ? 'warn' : 'ok');
+                }
             }, function () {
                 if (health) { health.textContent = '体检接口不可用（需要 Emby 4.9+ 且已登录管理员）'; }
+                sgToast('体检失败：接口不可用（需要 Emby 4.9+ 且已登录管理员）', 'err');
             });
         }
 
@@ -560,6 +645,7 @@ define([], function () {
             if (!n) { return; }
             n.textContent = text || '';
             if (warn) { n.classList.add('sg-warn'); } else { n.classList.remove('sg-warn'); }
+            if (!sgQuiet) { sgToast(text, warn ? 'warn' : sgTone(text)); }
         }
 
         function sgMenuRender() {
@@ -667,16 +753,16 @@ define([], function () {
         }
 
         var menuAll = $id('sgMenuAll');
-        if (menuAll) { menuAll.onclick = function () { sgMenuSetAll(true); }; }
+        if (menuAll) { sgBind(menuAll, '全选抽屉入口（还要点「应用」才写入）', function () { sgMenuSetAll(true); }); }
 
         var menuNone = $id('sgMenuNone');
-        if (menuNone) { menuNone.onclick = function () { sgMenuSetAll(false); }; }
+        if (menuNone) { sgBind(menuNone, '全不选（点「应用」等于清空本插件的隐藏规则）', function () { sgMenuSetAll(false); }); }
 
         var menuApply = $id('sgMenuApply');
-        if (menuApply) { menuApply.onclick = sgMenuApply; }
+        if (menuApply) { sgBind(menuApply, '写入抽屉隐藏规则…', sgMenuApply); }
 
         var menuReload = $id('sgMenuReload');
-        if (menuReload) { menuReload.onclick = sgMenuLoad; }
+        if (menuReload) { sgBind(menuReload, '重新读取抽屉入口与已隐藏项…', sgMenuLoad); }
 
         sgMenuLoad();
 
@@ -688,6 +774,7 @@ define([], function () {
             if (!node) { return; }
             node.textContent = text || '';
             if (warn) { node.classList.add('sg-warn'); } else { node.classList.remove('sg-warn'); }
+            if (!sgQuiet) { sgToast(text, warn ? 'warn' : sgTone(text)); }
         }
 
         function sgStorageCell(text) {
@@ -766,7 +853,7 @@ define([], function () {
         }
 
         var storageClean = $id('sgStorageClean');
-        if (storageClean) { storageClean.onclick = function () { sgStorageClean(false); }; }
+        if (storageClean) { sgBind(storageClean, '按保留期清理过期缓存…', function () { sgStorageClean(false); }); }
 
         var storageCleanAll = $id('sgStorageCleanAll');
         if (storageCleanAll) {
@@ -774,12 +861,13 @@ define([], function () {
                 if (!sgConfirm('强制清理会连未过期的缓存一起按上限淘汰，确定？', 'storage:cleanall')) {
                     return;
                 }
+                sgToast('强制清理：按上限淘汰缓存…', 'run');
                 sgStorageClean(true);
             };
         }
 
         var storageReload = $id('sgStorageReload');
-        if (storageReload) { storageReload.onclick = sgStorageLoad; }
+        if (storageReload) { sgBind(storageReload, '重新统计数据目录占用…', sgStorageLoad); }
 
         sgStorageLoad();
 
@@ -801,7 +889,7 @@ define([], function () {
         }
 
         var healthBtn = $id('sgHealthBtn');
-        if (healthBtn) { healthBtn.onclick = loadHealth; }
+        if (healthBtn) { sgBind(healthBtn, '重新体检服务器状态…', loadHealth); }
 
         var applyBtn = $id('sgApplyBtn');
         if (applyBtn) {
@@ -818,6 +906,7 @@ define([], function () {
         var vacuumBtn = $id('sgVacuumBtn');
         if (vacuumBtn) {
             vacuumBtn.onclick = function () {
+                sgToast('执行数据库空间回收…', 'run');
                 serverPost('StrmGuard/Server/Apply', { Vacuum: true }).then(function (r) {
                     var d = typeof r === 'string' ? JSON.parse(r) : r;
                     setStatus((d && d.applied && d.applied.length) ? d.applied.join('；') : '已安排');
@@ -862,6 +951,9 @@ define([], function () {
             var el = ev.target;
             if (!el || !el.closest) { return; }
             if (!el.closest('#StrmGuardPage')) { return; }
+            // 任何一次真实点击都算「已经过了自动加载阶段」，之后的反馈一律弹气泡。
+            // 不能只靠 pointerdown：键盘回车、辅助工具、脚本触发的 click 都不带 pointerdown。
+            sgQuiet = false;
 
             var tab = el.closest('.sg-tab');
             if (tab) { ev.preventDefault(); switchTab(tab.getAttribute('data-tab')); return; }
@@ -884,6 +976,7 @@ define([], function () {
                 ev.preventDefault();
                 setAllChecks(true);
                 commitScope();
+                sgToast('已全选媒体库（勾满等于不限制）', 'ok');
                 return;
             }
 
@@ -892,6 +985,7 @@ define([], function () {
                 ev.preventDefault();
                 setAllChecks(false);
                 commitScope();
+                sgToast('已清空媒体库勾选（0 个库等于全部库）', 'ok');
                 return;
             }
 
@@ -901,6 +995,7 @@ define([], function () {
                 ev.preventDefault();
                 $$('.sg-sublang').forEach(function (b) { b.checked = true; });
                 updateSubSummary();
+                sgToast('字幕语言已全选', 'ok');
                 return;
             }
 
@@ -909,6 +1004,7 @@ define([], function () {
                 ev.preventDefault();
                 $$('.sg-sublang').forEach(function (b) { b.checked = false; });
                 updateSubSummary();
+                sgToast('字幕语言已清空（写入时表示不改库设置）', 'warn');
                 return;
             }
 
@@ -918,6 +1014,7 @@ define([], function () {
                 ev.preventDefault();
                 $$('.sg-psub').forEach(function (b) { b.checked = true; });
                 commitPluginSubLang();
+                sgToast('语言已全选', 'ok');
                 return;
             }
 
@@ -926,6 +1023,7 @@ define([], function () {
                 ev.preventDefault();
                 $$('.sg-psub').forEach(function (b) { b.checked = false; });
                 commitPluginSubLang();
+                sgToast('语言已清空（回退默认顺序）', 'warn');
                 return;
             }
 
@@ -972,6 +1070,9 @@ define([], function () {
 
         if (!delegateBound) {
             delegateBound = true;
+            // 用户第一次碰页面就算「已过初始化」，之后的任何反馈都会弹气泡
+            document.addEventListener('pointerdown', function () { sgQuiet = false; }, true);
+            document.addEventListener('keydown', function () { sgQuiet = false; }, true);
             document.addEventListener('click', onDocClick, true);
         }
 
@@ -982,12 +1083,12 @@ define([], function () {
         } catch (e) { }
 
         var reloadBtn = $id('sgReload');
-        if (reloadBtn) { reloadBtn.onclick = load; }
+        if (reloadBtn) { sgBind(reloadBtn, '重新读取插件配置…', load); }
         // sgStatusBtn 这个按钮在 0.1.31 改版时并掉了，留着空绑定只会在排查时误导人；
         // 现在「域名请求计数」自带「刷新」按钮，另外补一个 20 秒的低频轮询，
         // 因为 /Status 没有 ETag，触发轮询必须带时间戳（refreshStatus 里已加）。
         var hostRefreshBtn = $id('sgHostRefresh');
-        if (hostRefreshBtn) { hostRefreshBtn.onclick = refreshStatus; }
+        if (hostRefreshBtn) { sgBind(hostRefreshBtn, '刷新域名请求计数…', refreshStatus); }
         if ($id('sgHosts')) { refreshStatus(); }
         setInterval(function () {
             if (document.hidden) { return; }
@@ -1002,9 +1103,11 @@ define([], function () {
         var sgScope = [];
         var scopeTimer = null;
 
-        function libHint(text) {
+        function libHint(text, quiet) {
             var node = $id('sgLibHint');
             if (node) { node.textContent = text || ''; }
+            // quiet：只是「当前状态摘要」这类自动刷新，不当成用户动作的结果去弹气泡
+            if (!quiet && !sgQuiet && text) { sgToast(text, sgTone(text)); }
         }
 
         function libTarget(label) {
@@ -1098,7 +1201,7 @@ define([], function () {
             return serverPost('StrmGuard/Libraries/Scope', { Ids: payload }).then(function (r) {
                 var d = typeof r === 'string' ? JSON.parse(r) : r;
                 if (!silent) { libHint((d && d.message) || '已保存'); }
-                else { libHint('媒体库范围已自动保存：' + ((d && d.message) || 'ok')); }
+                else { libHint('媒体库范围已自动保存：' + ((d && d.message) || 'ok'), true); }
                 if (d && d.scope) { sgScope = d.scope; applyModelToChecks(); renderLibTargetLine(); }
             }, function () {
                 libHint('保存范围失败（需要管理员登录）');
@@ -1378,12 +1481,17 @@ define([], function () {
                 var writable = sgLibraries.filter(function (l) { return l.writable; }).length;
                 libHint((d.scopeMode === 'all' ? '当前：全部媒体库（未设范围）' : '当前：已选 ' + sgScope.length + ' 个库') +
                     '｜可写库 ' + writable + '/' + sgLibraries.length +
-                    (writable < sgLibraries.length ? '（灰掉的库在当前 Emby 上不支持批量写入）' : ''));
+                    (writable < sgLibraries.length ? '（灰掉的库在当前 Emby 上不支持批量写入）' : ''), true);
+                if (!sgQuiet) {
+                    sgToast('媒体库已刷新：共 ' + sgLibraries.length + ' 个，可写 ' + writable + ' 个',
+                        writable ? 'ok' : 'warn');
+                }
             }, function () {
                 if (list) { list.innerHTML = sgClean('<div class="sg-ms-empty">读取失败（需要管理员登录）</div>'); }
                 var tbody = $id('sgLibRows');
                 if (tbody) { tbody.innerHTML = sgClean('<tr><td colspan="10">读取失败（需要管理员登录）</td></tr>'); }
                 libTarget('');
+                sgToast('读取媒体库失败（需要管理员登录）', 'err');
             });
         }
 
@@ -1471,9 +1579,11 @@ define([], function () {
             }).then(function (r) {
                 var d = typeof r === 'string' ? JSON.parse(r) : r;
                 renderApplyRows(d);
+                sgToast((d && d.message) || ('已写入 ' + names.length + ' 个库的库设置'), (d && d.ok === false) ? 'err' : 'ok');
                 loadLibraries();
             }, function () {
                 renderApplyRows({ ok: false, message: '写入失败：接口没返回（查看 Emby 日志）' });
+                sgToast('写入库设置失败：接口没返回', 'err');
             });
         }
 
@@ -1501,9 +1611,12 @@ define([], function () {
                         (d.checkedAt ? '（检查于 ' + d.checkedAt + (d.proxied ? '，经代理' : '，直连') + '）' : '');
                     out.style.color = d.hasUpdate ? '#e0a37b' : (d.ok ? '#5fbf7f' : '');
                 }
+                sgToast(d.hasUpdate ? ('发现新版本 v' + d.latest + '（当前 v' + (d.version || '?') + '）') :
+                    (d.message || '版本检查完成'), d.hasUpdate ? 'warn' : (d.ok ? 'ok' : 'err'));
             }, function () {
                 var out = $id('sgVerResult');
                 if (out) { out.textContent = '版本接口不可用'; }
+                sgToast('版本检查失败：StrmGuard/Version 接口不可用', 'err');
             });
         }
 
@@ -1580,6 +1693,8 @@ define([], function () {
                     out.classList.add(ok ? 'ok' : 'bad');
                     out.style.color = '';
                     out.innerHTML = lines.join('<br>');
+                    sgToast(head + '，延迟 ' + (Number(ms) || 0) + ' ms（' +
+                        (viaProxy ? '经代理' : (direct ? '强制直连' : '没走代理')) + '）', ok ? 'ok' : 'err');
                 }
                 if (btn) { btn.disabled = false; }
             }, function () {
@@ -1588,6 +1703,7 @@ define([], function () {
                     out.textContent = '不可用：请求没发出去（查看 Emby 日志）';
                     out.style.color = '';
                 }
+                sgToast('代理测试不可用：请求没发出去', 'err');
                 if (btn) { btn.disabled = false; }
             });
         }
@@ -1652,6 +1768,11 @@ define([], function () {
             if (out && patch.message) {
                 out.textContent = patch.message;
                 out.style.color = patched > 0 ? '#5fbf7f' : '';
+                if (!sgQuiet) {
+                    // 用户要的就是这一句（服务端返回文本的最后一行）：已覆盖 N 个内置元数据获取器
+                    sgToast(patched > 0 ? ('已覆盖 ' + patched + ' 个内置元数据获取器') : patch.message,
+                        patched > 0 ? 'ok' : 'warn');
+                }
             }
         }
 
@@ -1707,6 +1828,7 @@ define([], function () {
                     out.textContent = (d && d.message) || '没有返回信息';
                     out.style.color = d && d.available ? '#5fbf7f' : '#e06b6b';
                 }
+                sgToast((d && d.message) || '没有返回信息', d && d.available ? 'ok' : 'err');
                 if (btn) { btn.disabled = false; }
             }, function () {
                 if (out) {
@@ -1714,6 +1836,7 @@ define([], function () {
                     out.textContent = '不可用：请求没发出去（查看 Emby 日志）';
                     out.style.color = '';
                 }
+                sgToast('OpenSubtitles 测试失败：请求没发出去', 'err');
                 if (btn) { btn.disabled = false; }
             });
         }
@@ -1788,9 +1911,13 @@ define([], function () {
                         poolEscape(k.message) + (k.status ? ' [HTTP ' + k.status + ']' : ''));
                 });
                 poolRes(src, lines.join('<br />'));
+                var bad = 0;
+                d.results.forEach(function (k) { if (!k.ok) { bad++; } });
+                sgToast(d.message + (bad ? ('（' + bad + ' 把不可用）') : ''), bad ? 'warn' : 'ok');
                 if (btn) { btn.disabled = false; }
             }, function () {
                 poolRes(src, '测试失败：请求没发出去（查看 Emby 日志）');
+                sgToast('Key 测试失败：请求没发出去', 'err');
                 if (btn) { btn.disabled = false; }
             });
         }
@@ -1818,8 +1945,10 @@ define([], function () {
                         ' 次｜' + extra + (k.lastError ? '｜' + poolEscape(k.lastError) : ''));
                 });
                 poolRes(src, lines.join('<br />'));
+                sgToast('共 ' + hit.count + ' 把 Key，当前可用 ' + hit.ready + ' 把', hit.ready > 0 ? 'ok' : 'warn');
             }, function () {
                 poolRes(src, '状态接口不可用');
+                sgToast('Key 状态读取失败：接口不可用', 'err');
             });
         }
 
@@ -1829,9 +1958,9 @@ define([], function () {
                 var flag = $id(c.flag);
                 if (flag) { flag.onchange = syncPools; }
                 var testBtn = document.querySelector('[data-pooltest="' + src + '"]');
-                if (testBtn) { testBtn.onclick = function () { testPool(src); }; }
+                if (testBtn) { sgBind(testBtn, '逐把测试这一组 Key…', function () { testPool(src); }); }
                 var statusBtn = document.querySelector('[data-poolstatus="' + src + '"]');
-                if (statusBtn) { statusBtn.onclick = function () { showPoolStatus(src); }; }
+                if (statusBtn) { sgBind(statusBtn, '读取这一组 Key 的使用状态…', function () { showPoolStatus(src); }); }
             });
             syncPools();
         }
@@ -1975,9 +2104,14 @@ define([], function () {
                     renderFetchers(type, d.fetchers || [], d.available || []);
                     var hint = $id(type === 'Movie' ? 'sgFetchMovieHint' : 'sgFetchTvHint');
                     if (hint) { hint.textContent = (d.message || '') + (d.type ? '（类型 ' + d.type + '）' : ''); }
+                    if (!sgQuiet) {
+                        sgToast('已读取' + (type === 'Movie' ? '电影' : '剧集') + '获取器 ' + (d.fetchers || []).length +
+                            ' 个（可用 ' + (d.available || []).length + ' 个）', 'ok');
+                    }
                 }, function () {
                     var b = fetchBox(type);
                     if (b) { b.innerHTML = sgClean('<div class="sg-fetch-empty">读取失败（需要管理员登录）</div>'); }
+                    sgToast('获取器读取失败（需要管理员登录）', 'err');
                 });
             });
         }
@@ -1987,6 +2121,7 @@ define([], function () {
             var hint = $id(type === 'Movie' ? 'sgFetchMovieHint' : 'sgFetchTvHint');
             if (!order.length) {
                 if (hint) { hint.textContent = '没有可保存的顺序'; }
+                sgToast('没有可保存的顺序', 'warn');
                 return;
             }
             if (hint) { hint.textContent = '写入中…'; }
@@ -1996,8 +2131,11 @@ define([], function () {
                 var msg = (d && d.message) || '已写入';
                 if (d && d.errors && d.errors.length) { msg += '（失败 ' + d.errors.length + ' 条：' + d.errors.join('；') + '）'; }
                 hint.textContent = msg;
+                sgToast((type === 'Movie' ? '电影' : '剧集') + '获取器顺序：' + msg,
+                    (d && d.errors && d.errors.length) ? 'warn' : 'ok');
             }, function () {
                 if (hint) { hint.textContent = '写入失败（查看 Emby 日志）'; }
+                sgToast('获取器顺序写入失败（查看 Emby 日志）', 'err');
             });
         }
 
@@ -2016,6 +2154,7 @@ define([], function () {
             var out = $id('sgMvResult');
             if (movies === null && tv === null) {
                 if (out) { out.textContent = '两项都选了「不改」，没有要写的值。'; }
+                sgToast('两项都选了「不改」，没有要写的值', 'warn');
                 return;
             }
             if (out) { out.textContent = '写入中…'; }
@@ -2029,9 +2168,11 @@ define([], function () {
                 if (d && d.changed && d.changed.length) { msg += '：' + d.changed.join('；'); }
                 if (d && d.errors && d.errors.length) { msg += '｜失败 ' + d.errors.join('；'); }
                 if (out) { out.textContent = msg; }
+                sgToast(msg, (d && d.errors && d.errors.length) ? 'warn' : 'ok');
                 loadLibraries();
             }, function () {
                 if (out) { out.textContent = '写入失败（查看 Emby 日志）'; }
+                sgToast('多版本策略写入失败（查看 Emby 日志）', 'err');
             });
         }
 
@@ -2059,14 +2200,17 @@ define([], function () {
                         lines.push('· ' + row.name + ' → ' + row.target);
                     });
                     out.textContent = lines.join('\n');
+                    sgToast('自检完成：共 ' + d.total + ' 条，待改 ' + d.pending + ' 条', d.pending ? 'warn' : 'ok');
                 } else {
                     var msg = d.message || '已提交';
                     if (d.failed) { msg += '｜失败 ' + d.failed + ' 条（看 Emby 日志）'; }
                     if (d.sample && d.sample.length) { msg += '\n' + d.sample.join('\n'); }
                     out.textContent = msg;
+                    sgToast(d.message || '已提交', d.failed ? 'warn' : 'ok');
                 }
             }, function () {
                 if (out) { out.textContent = '请求失败（看 Emby 日志 / 确认插件已启动）'; }
+                sgToast('拼音排序请求失败（看 Emby 日志）', 'err');
             });
         }
 
@@ -2085,8 +2229,10 @@ define([], function () {
                     html += '<label><input type="checkbox" class="sg-mlib" value="' + id + '" /><span>' + label + '</span></label>';
                 });
                 box.innerHTML = sgClean(html || '<span class="sg-hint">没读到可用的库 id</span>');
+                if (!sgQuiet) { sgToast('已读取可勾选的库 ' + libs.length + ' 个', libs.length ? 'ok' : 'warn'); }
             }, function () {
                 box.innerHTML = sgClean('<span class="sg-hint">读取媒体库失败</span>');
+                sgToast('读取可勾选的库失败', 'err');
             });
         }
 
@@ -2107,6 +2253,7 @@ define([], function () {
             ApiClient.getJSON(ApiClient.getUrl('StrmGuard/MissingEpisodes' + (ids ? '?LibraryIds=' + encodeURIComponent(ids) : '')))
                 .then(function (d) {
                     if (out) { out.textContent = (d && d.message) || '没有返回数据'; }
+                    sgToast((d && d.message) || '没有返回数据', (d && d.rows && d.rows.length) ? 'warn' : 'ok');
                     if (!rows) { return; }
                     var list = (d && d.rows) || [];
                     if (!list.length) {
@@ -2157,18 +2304,22 @@ define([], function () {
             var series = pickedMissingSeries();
             if (!series) {
                 if (out) { out.textContent = '先点「查询缺少的集」，再在结果里勾选要补的剧（默认全选）。'; out.style.color = '#e0a37b'; }
+                sgToast('先点「查询缺少的集」，再勾选要补的剧', 'warn');
                 return;
             }
             if (out) { out.textContent = '正在重置这些剧的刮削标记并投递增量入库…'; out.style.color = ''; }
             serverPost('StrmGuard/MissingEpisodes/Fill', { LibraryIds: ids, SeriesIds: series }).then(function (r) {
                 var d = typeof r === 'string' ? JSON.parse(r) : r;
+                var msg2 = (d && d.message) || '已提交';
                 if (out) {
-                    var msg = (d && d.message) || '已提交';
+                    var msg = msg2;
                     if (d && d.sample && d.sample.length) { msg += '（' + d.sample.join('、') + '）'; }
                     out.textContent = msg;
                 }
+                sgToast(msg2, 'ok');
             }, function () {
                 if (out) { out.textContent = '提交失败（看 Emby 日志）'; }
+                sgToast('补充元数据提交失败（看 Emby 日志）', 'err');
             });
         }
 
@@ -2180,6 +2331,7 @@ define([], function () {
             var name = q && q.value ? q.value.trim() : '';
             if (!name) {
                 if (out) { out.textContent = '先填一个片名'; }
+                sgToast('先在输入框里填一个片名再测', 'warn');
                 return;
             }
             if (out) { out.textContent = '正在问豆瓣…'; }
@@ -2197,8 +2349,12 @@ define([], function () {
                 }
                 if (d.error) { lines.push('错误：' + d.error); }
                 out.textContent = lines.join('\n');
+                var cand = (d.candidates || []).length;
+                sgToast(d.error ? ('豆瓣返回错误：' + d.error) : ((d.message || '豆瓣查询完成') + (cand ? ('，候选 ' + cand + ' 个') : '')),
+                    d.error ? 'err' : (cand ? 'ok' : 'warn'));
             }, function () {
                 if (out) { out.textContent = '请求失败（看 Emby 日志）'; }
+                sgToast('豆瓣查询失败：请求没发出去', 'err');
             });
         }
 
@@ -2221,61 +2377,61 @@ define([], function () {
 
         // ─────────────── 按钮绑定 ───────────────
         var libReloadBtn = $id('sgLibReload');
-        if (libReloadBtn) { libReloadBtn.onclick = loadLibraries; }
+        if (libReloadBtn) { sgBind(libReloadBtn, '重新读取媒体库列表…', loadLibraries); }
         var libReloadBtn2 = $id('sgLibReload2');
-        if (libReloadBtn2) { libReloadBtn2.onclick = loadLibraries; }
+        if (libReloadBtn2) { sgBind(libReloadBtn2, '重新读取媒体库列表…', loadLibraries); }
         var libSaveBtn = $id('sgLibSave');
-        if (libSaveBtn) { libSaveBtn.onclick = function () { saveScope(false); }; }
+        if (libSaveBtn) { sgBind(libSaveBtn, '保存媒体库范围…', function () { saveScope(false); }); }
         var libSaveBtn2 = $id('sgLibSave2');
-        if (libSaveBtn2) { libSaveBtn2.onclick = function () { saveScope(false); }; }
+        if (libSaveBtn2) { sgBind(libSaveBtn2, '保存媒体库范围…', function () { saveScope(false); }); }
 
         var libAllBtn = $id('sgLibAll');
-        if (libAllBtn) { libAllBtn.onclick = function () { setAllChecks(true); commitScope(); }; }
+        if (libAllBtn) { sgBind(libAllBtn, '全选所有媒体库（等于不限制）', function () { setAllChecks(true); commitScope(); }); }
         var libNoneBtn = $id('sgLibNone');
-        if (libNoneBtn) { libNoneBtn.onclick = function () { setAllChecks(false); commitScope(); }; }
+        if (libNoneBtn) { sgBind(libNoneBtn, '已清空勾选（0 个库等于全部库）', function () { setAllChecks(false); commitScope(); }); }
 
         var libOnlyMovie = $id('sgLibOnlyMovie');
-        if (libOnlyMovie) { libOnlyMovie.onclick = function () { pickByType('movies'); }; }
+        if (libOnlyMovie) { sgBind(libOnlyMovie, '只勾选电影库', function () { pickByType('movies'); }); }
         var libOnlyTv = $id('sgLibOnlyTv');
-        if (libOnlyTv) { libOnlyTv.onclick = function () { pickByType('tvshows'); }; }
+        if (libOnlyTv) { sgBind(libOnlyTv, '只勾选剧集库', function () { pickByType('tvshows'); }); }
 
         var fetchMovieSave = $id('sgFetchMovieSave');
-        if (fetchMovieSave) { fetchMovieSave.onclick = function () { saveFetcherOrder('Movie'); }; }
+        if (fetchMovieSave) { sgBind(fetchMovieSave, '保存电影元数据获取器顺序…', function () { saveFetcherOrder('Movie'); }); }
         var fetchTvSave = $id('sgFetchTvSave');
-        if (fetchTvSave) { fetchTvSave.onclick = function () { saveFetcherOrder('Series'); }; }
+        if (fetchTvSave) { sgBind(fetchTvSave, '保存剧集元数据获取器顺序…', function () { saveFetcherOrder('Series'); }); }
         var fetchReload = $id('sgFetchReload');
-        if (fetchReload) { fetchReload.onclick = loadFetchers; }
+        if (fetchReload) { sgBind(fetchReload, '重新读取元数据获取器…', loadFetchers); }
 
         var mvApply = $id('sgMvApply');
-        if (mvApply) { mvApply.onclick = applyMultiVersion; }
+        if (mvApply) { sgBind(mvApply, '应用多版本合并策略…', applyMultiVersion); }
 
         var pyPreview = $id('sgPinyinPreview');
-        if (pyPreview) { pyPreview.onclick = function () { pinyinRun(false); }; }
+        if (pyPreview) { sgBind(pyPreview, '预览拼音排序（不写入）…', function () { pinyinRun(false); }); }
         var pyApply = $id('sgPinyinApply');
-        if (pyApply) { pyApply.onclick = function () { pinyinRun(true); }; }
+        if (pyApply) { sgBind(pyApply, '写入拼音排序…', function () { pinyinRun(true); }); }
         var dbBtn = $id('sgDoubanTest');
-        if (dbBtn) { dbBtn.onclick = testDouban; }
+        if (dbBtn) { sgBind(dbBtn, '测试豆瓣是否可用…', testDouban); }
         var missBtn = $id('sgMissingRun');
-        if (missBtn) { missBtn.onclick = runMissingEpisodes; }
+        if (missBtn) { sgBind(missBtn, '查询缺少的集…', runMissingEpisodes); }
         var missFill = $id('sgMissingFill');
-        if (missFill) { missFill.onclick = fillMissingMetadata; }
+        if (missFill) { sgBind(missFill, '补充缺失集的元数据…', fillMissingMetadata); }
 
         var libApplyBtn = $id('sgLibApply');
-        if (libApplyBtn) { libApplyBtn.onclick = applyLibraryOptions; }
+        if (libApplyBtn) { sgBind(libApplyBtn, '把勾选库的设置写入 Emby…', applyLibraryOptions); }
 
         var openSubBtn = $id('sgOpenSubTest');
-        if (openSubBtn) { openSubBtn.onclick = testOpenSubtitles; }
+        if (openSubBtn) { sgBind(openSubBtn, '测试 OpenSubtitles Key…', testOpenSubtitles); }
 
         var verBtn = $id('sgVerCheck');
-        if (verBtn) { verBtn.onclick = function () { loadVersion(true); }; }
+        if (verBtn) { sgBind(verBtn, '检测 GitHub 新版本…', function () { loadVersion(true); }); }
 
         var diagBtn = $id('sgDiag');
-        if (diagBtn) { diagBtn.onclick = exportDiagnostics; }
+        if (diagBtn) { sgBind(diagBtn, '导出诊断信息…', exportDiagnostics); }
 
         var proxyBtn = $id('sgProxyTest');
-        if (proxyBtn) { proxyBtn.onclick = function () { applyProxy(); }; }
+        if (proxyBtn) { sgBind(proxyBtn, '写入代理配置并覆盖获取器…', function () { applyProxy(); }); }
         var proxyDirectBtn = $id('sgProxyTestDirect');
-        if (proxyDirectBtn) { proxyDirectBtn.onclick = function () { testProxy(true); }; }
+        if (proxyDirectBtn) { sgBind(proxyDirectBtn, '直连对照测试…', function () { testProxy(true); }); }
 
         // data-run / data-reset 由上面的 document 委托统一处理，这里不再逐个挂 onclick
 
