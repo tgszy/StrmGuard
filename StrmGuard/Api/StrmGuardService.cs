@@ -274,10 +274,17 @@ namespace StrmGuard.Api
     }
 
     /// <summary>
-    /// 给配置页和 curl 用的轻量接口。所有路由都在 /StrmGuard 下，需要管理员身份（[Authenticated]）。
-    /// </summary>    [Authenticated]
-    public class StrmGuardService : IService
+    /// 给配置页和 curl 用的轻量接口。所有路由都在 /StrmGuard 下。
+    /// 注意：Emby 的 [Authenticated] 只代表「已登录」，任何普通 Emby 账号都能过，
+    /// 所以每个 action 开头都走 DenyNonAdmin()，按 Policy.IsAdministrator 拦成 403；
+    /// 已停用的播放代理路由（ProxyPlayRequest，只返回 410）豁免。
+    /// </summary>
+    [Authenticated]
+    public class StrmGuardService : IService, IRequiresRequest
     {
+        /// <summary>当前请求；由 Emby 的服务框架注入，用于管理员校验。</summary>
+        public IRequest Request { get; set; }
+
         private readonly ILogger _logger;
         private readonly ITaskManager _taskManager;
         private readonly IServerConfigurationManager _configManager;
@@ -297,7 +304,9 @@ namespace StrmGuard.Api
             IHttpClient httpClient,
             IApplicationHost appHost,
             IProviderManager providerManager,
-            MediaBrowser.Model.Serialization.IJsonSerializer jsonSerializer)
+            MediaBrowser.Model.Serialization.IJsonSerializer jsonSerializer,
+            MediaBrowser.Controller.Library.IUserManager userManager,
+            MediaBrowser.Controller.Security.IAuthenticationRepository authRepository)
         {
             _logger = logger;
             _taskManager = taskManager;
@@ -308,6 +317,11 @@ namespace StrmGuard.Api
             _appHost = appHost;
             _providerManager = providerManager;
             _jsonSerializer = jsonSerializer;
+
+            // 管理员校验用：先探一次容器导出（只写日志），再用注入的实例绑定
+            AdminGuard.ProbeExports(appHost);
+            AdminGuard.Bind(userManager, authRepository);
+            AdminGuard.Bind(appHost);
 
             // 0.1.31：插件构造函数注入不到 ITaskManager，这里交给 Plugin，
             // 用途只剩「升级后一次性清掉旧版本写进去的默认触发器」，之后不再主动添加任何触发器。
@@ -350,11 +364,59 @@ namespace StrmGuard.Api
         }
 
         /// <summary>
+        /// 管理员闸门：返回 true 表示已经写了 403，调用方直接 return null。
+        /// 只读接口也走这里——诊断信息里有路径、域名、Key 前缀，不该给普通账号看。
+        /// </summary>
+        private bool DenyNonAdmin(object request)
+        {
+            // 已停用的播放代理只回 410，不需要管理员，否则旧客户端会看到 403 以为是权限问题
+            if (request is ProxyPlayRequest)
+            {
+                return false;
+            }
+
+            var reason = AdminGuard.Check(Request);
+            if (reason == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                var res = Request == null ? null : Request.Response;
+                if (res != null)
+                {
+                    res.StatusCode = 403;
+                    res.ContentType = "application/json; charset=utf-8";
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            try
+            {
+                if (Plugin.Log != null)
+                {
+                    Plugin.Log.Warn("STRM Guard: 拒绝非管理员访问 " +
+                                    (Request == null ? "?" : Request.PathInfo) + " - " + reason);
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            return true;
+        }
+
+        /// <summary>
         /// 一键导出诊断：版本、配置摘要（Key 只留前 4 位）、状态库分布、闸门计数、各任务上次结果。
         /// 全程只读，不改任何配置，可以放心整段复制出去排查。
         /// </summary>
         public object Get(GetStrmGuardDiagnostics request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var cfg = Plugin.Settings;
             var runtime = StrmGuardRuntime.Current;
             var report = new Dictionary<string, object>();
@@ -531,6 +593,8 @@ namespace StrmGuard.Api
 
         public object Get(GetStrmGuardStatus request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var cfg = Plugin.Settings;
             var runtime = StrmGuardRuntime.Current;
             runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.PluginDataFolder);
@@ -610,6 +674,8 @@ namespace StrmGuard.Api
 
         public object Get(GetStrmGuardItems request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var runtime = StrmGuardRuntime.Current;
             runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.PluginDataFolder);
 
@@ -647,6 +713,8 @@ namespace StrmGuard.Api
 
         public object Post(RunStrmGuardTask request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var key = request == null ? null : request.Task;
             if (string.IsNullOrWhiteSpace(key))
             {
@@ -686,6 +754,8 @@ namespace StrmGuard.Api
 
         public object Get(GetStrmGuardServer request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var tuner = new ServerTuner(_configManager, _appPaths);
             var health = tuner.Inspect();
 
@@ -719,6 +789,8 @@ namespace StrmGuard.Api
 
         public object Post(ApplyStrmGuardServer request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var tuner = new ServerTuner(_configManager, _appPaths);
             var health = tuner.Inspect();
             var applied = tuner.ApplySafe(health);
@@ -740,6 +812,8 @@ namespace StrmGuard.Api
 
         public object Post(RunStrmGuardMaintenance request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var tuner = new ServerTuner(_configManager, _appPaths);
             var result = tuner.CollectGarbage();
 
@@ -760,6 +834,8 @@ namespace StrmGuard.Api
         /// </summary>
         public object Get(ProxyPlayRequest request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             _logger.Warn("STRM Guard: 收到已停用的播放代理请求，返回 410（播放代理 0.1.14 起不再提供）");
             var response = request == null || request.Request == null ? null : request.Request.Response;
             if (response != null)
@@ -786,6 +862,8 @@ namespace StrmGuard.Api
 
         public object Post(CreateStrmGuardProxyLink request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             return new
             {
                 ok = false,
@@ -813,6 +891,8 @@ namespace StrmGuard.Api
 
         public object Get(GetStrmGuardLibraries request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var cfg = Plugin.Settings;
             var libraries = LibraryOptionsService.List(_libraryManager, cfg);
 
@@ -831,6 +911,8 @@ namespace StrmGuard.Api
         /// </summary>
         public async Task<object> Get(GetStrmGuardVersion request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             const string repo = "https://github.com/tgszy/StrmGuard";
             const string latestApi = "https://api.github.com/repos/tgszy/StrmGuard/releases/latest";
 
@@ -1025,6 +1107,8 @@ namespace StrmGuard.Api
         /// <summary>代理作用范围：仅查看（不触发补丁）。</summary>
         public object Get(GetStrmGuardProviderProxy request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var cfg = Plugin.Settings;
             var runtime = StrmGuardRuntime.Current;
             runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.PluginDataFolder);
@@ -1046,6 +1130,8 @@ namespace StrmGuard.Api
         /// <summary>把代理作用范围应用到内置元数据获取器（给元数据获取器实例套一层代理装饰器）。</summary>
         public object Post(ApplyStrmGuardProviderProxy request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var runtime = StrmGuardRuntime.Current;
             runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.PluginDataFolder);
 
@@ -1060,6 +1146,8 @@ namespace StrmGuard.Api
 
         public async Task<object> Post(TestStrmGuardProxy request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var cfg = Plugin.Settings;
             var url = request == null ? "" : (request.Url ?? "").Trim();
             var forced = request == null ? "" : (request.ProxyUrl ?? "").Trim();
@@ -1189,6 +1277,8 @@ namespace StrmGuard.Api
 
         public object Post(SetStrmGuardLibraryScope request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var cfg = Plugin.Settings;
             var ids = (request == null ? null : request.Ids) ?? "";
 
@@ -1234,6 +1324,8 @@ namespace StrmGuard.Api
         /// </summary>
         public async Task<object> Post(TestStrmGuardOpenSub request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var cfg = Plugin.Settings;
             var key = request != null && !string.IsNullOrWhiteSpace(request.ApiKey)
                 ? request.ApiKey.Trim()
@@ -1409,6 +1501,8 @@ namespace StrmGuard.Api
 
         public object Get(PreviewStrmGuardSortName request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var cfg = Plugin.Settings;
             if (!cfg.EnablePinyinSort)
             {
@@ -1483,6 +1577,8 @@ namespace StrmGuard.Api
 
         public object Post(ApplyStrmGuardSortName request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var cfg = Plugin.Settings;
             if (!cfg.EnablePinyinSort)
             {
@@ -1560,6 +1656,8 @@ namespace StrmGuard.Api
 
         public async Task<object> Get(TestStrmGuardDouban request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var query = request == null ? null : request.Query;
             if (string.IsNullOrWhiteSpace(query))
             {
@@ -1662,6 +1760,8 @@ namespace StrmGuard.Api
 
         public object Get(GetStrmGuardMissingEpisodes request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var scopePaths = MissingScopePaths(request == null ? null : request.LibraryIds);
 
             var seriesQuery = _libraryManager.GetItemList(new InternalItemsQuery
@@ -1838,6 +1938,8 @@ namespace StrmGuard.Api
 
         public object Post(FillStrmGuardMissingEpisodes request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var scopePaths = MissingScopePaths(request == null ? null : request.LibraryIds);
             var runtime = StrmGuardRuntime.Current;
             var state = runtime.State;
@@ -1923,6 +2025,8 @@ namespace StrmGuard.Api
 
         public object Get(GetStrmGuardFetchers request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var type = LibraryOptionsService.EmbyTypeOf(request == null ? null : request.Type);
             if (type == null)
             {
@@ -1951,6 +2055,8 @@ namespace StrmGuard.Api
 
         public object Post(SetStrmGuardFetcherOrder request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var type = LibraryOptionsService.EmbyTypeOf(request == null ? null : request.Type);
             if (type == null)
             {
@@ -1993,6 +2099,8 @@ namespace StrmGuard.Api
         /// <summary>电影 / 电视剧分开开关「同库内按元数据合并多版本」。</summary>
         public object Post(ApplyStrmGuardMultiVersion request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             if (request == null || (!request.Movies.HasValue && !request.Tv.HasValue))
             {
                 return new { ok = false, message = "Movie / Tv 至少给一个值" };
@@ -2047,6 +2155,8 @@ namespace StrmGuard.Api
         /// <summary>四个源各有多少把 key、每把用过几次、有没有在冷却。key 只露头尾 4 位。</summary>
         public object Get(GetStrmGuardKeyPool request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var cfg = Plugin.Settings;
             var sources = new List<object>
             {
@@ -2080,6 +2190,8 @@ namespace StrmGuard.Api
         /// </summary>
         public async Task<object> Post(TestStrmGuardKeyPool request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var cfg = Plugin.Settings;
             var source = NormalizePoolSource(request == null ? null : request.Source);
             if (source == null)
@@ -2378,7 +2490,10 @@ namespace StrmGuard.Api
         }
 
         public object Post(ApplyStrmGuardLibraryOptions request)
-        {            if (request == null)
+        {
+            if (DenyNonAdmin(request)) { return null; }
+
+            if (request == null)
             {
                 return new { ok = false, message = "缺少参数" };
             }
@@ -2460,6 +2575,8 @@ namespace StrmGuard.Api
 
         public object Post(ResetStrmGuardState request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var what = request == null || string.IsNullOrWhiteSpace(request.What)
                 ? "breakers"
                 : request.What.Trim().ToLowerInvariant();
@@ -2547,6 +2664,8 @@ namespace StrmGuard.Api
 
         public object Post(ResetStrmGuardCounters request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var runtime = StrmGuardRuntime.Current;
             runtime.Attach(_logger, Plugin.Instance == null ? null : Plugin.Instance.PluginDataFolder);
 
@@ -2662,12 +2781,16 @@ namespace StrmGuard.Api
 
         public object Get(GetStrmGuardBranding request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var css = GetBrandingCss();
             return new { ok = true, hidden = ParseBrandingHidden(css), length = css.Length };
         }
 
         public object Post(SetStrmGuardBranding request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var titles = (request == null || request.Hidden == null)
                 ? new List<string>()
                 : request.Hidden
@@ -2709,6 +2832,8 @@ namespace StrmGuard.Api
         /// <summary>插件数据目录占用：缓存、报告、状态库各占多少，给面板上的表格用。</summary>
         public object Get(GetStrmGuardStorage request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var plugin = Plugin.Instance;
             var folder = plugin == null ? null : plugin.PluginDataFolder;
             var cfg = Plugin.Settings;
@@ -2746,6 +2871,8 @@ namespace StrmGuard.Api
         /// </summary>
         public object Post(CleanStrmGuardStorage request)
         {
+            if (DenyNonAdmin(request)) { return null; }
+
             var plugin = Plugin.Instance;
             var folder = plugin == null ? null : plugin.PluginDataFolder;
             var cfg = Plugin.Settings;

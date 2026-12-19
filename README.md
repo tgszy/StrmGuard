@@ -3,14 +3,14 @@
 > 给 **Emby** 用的 `.strm` / 网盘库治理插件：把入库、探测、刮削、字幕、补图这些对外发请求的动作收进一道可控的闸门，
 > 让网盘库不被风控、让几千条 strm 快速入库、让中文元数据真的刮得到。
 
-版本 **0.1.34** ｜ 目标框架 `netstandard2.0` ｜ 一套源码三目标编译 ｜ 支持 Emby **4.9 / 4.10**
+版本 **0.1.35** ｜ 目标框架 `netstandard2.0` ｜ 一套源码三目标编译 ｜ 支持 Emby **4.9 / 4.10**
 
 | 你的 Emby 版本 | 装哪个包 |
 |---|---|
-| 4.10.1.0 / 4.10.2.0 / 4.10.3.0 | `StrmGuard-0.1.34-4.10.2.0.zip` |
-| 4.9.1.x | `StrmGuard-0.1.34-4.9.1.90.zip` |
-| **4.9.0.x（含 4.9.0.38、xiaoya 改版）** | **`StrmGuard-0.1.34-4.9.0.38.zip`**（装 4.9.1.90 包会报 `Could not load MediaBrowser.Controller, Version=4.9.1.90`） |
-| 4.8.x | `StrmGuard-0.1.34-4.9.1.90.zip`（能加载，服务端优化里的连接数项会自动跳过） |
+| 4.10.1.0 / 4.10.2.0 / 4.10.3.0 | `StrmGuard-0.1.35-4.10.2.0.zip` |
+| 4.9.1.x | `StrmGuard-0.1.35-4.9.1.90.zip` |
+| **4.9.0.x（含 4.9.0.38、xiaoya 改版）** | **`StrmGuard-0.1.35-4.9.0.38.zip`**（装 4.9.1.90 包会报 `Could not load MediaBrowser.Controller, Version=4.9.1.90`） |
+| 4.8.x | `StrmGuard-0.1.35-4.9.1.90.zip`（能加载，服务端优化里的连接数项会自动跳过） |
 
 三个包内容完全一致，区别只在编译时引用的 Emby 程序集版本。包名后缀就是它对应的服务端版本号。
 
@@ -90,11 +90,11 @@ plugins/build-info.txt                       ← 记录自己是 4.9.0.38 / 4.9.
 ### 4.1 Docker
 
 ```bash
-pkg=StrmGuard-0.1.34-4.10.2.0        # 4.9.0.x 用 4.9.0.38，4.9.1/4.8 用 4.9.1.90
+pkg=StrmGuard-0.1.35-4.10.2.0        # 4.9.0.x 用 4.9.0.38，4.9.1/4.8 用 4.9.1.90
 docker cp $pkg/StrmGuard.dll emby:/config/plugins/
 docker cp $pkg/System.Text.Encoding.CodePages.dll emby:/config/plugins/
 docker restart emby
-docker logs --tail 80 emby | grep -i strmguard    # 应看到 Loading StrmGuard, Version=0.1.34.0
+docker logs --tail 80 emby | grep -i strmguard    # 应看到 Loading StrmGuard, Version=0.1.35.0
 ```
 
 部分改版镜像（如 xiaoya 4.9）的 programdata 不在 `/config`，`docker cp` 会报找不到路径，改用标准输入灌进去：
@@ -110,7 +110,7 @@ docker exec -i emby sh -c 'cat > /config/plugins/StrmGuard.dll' < $pkg/StrmGuard
 ```powershell
 Stop-Service -Name EmbyServer -ErrorAction SilentlyContinue
 $dst = Join-Path $env:APPDATA 'Emby-Server\programdata\plugins'
-Copy-Item .\StrmGuard-0.1.34-4.10.2.0\*.dll $dst -Force
+Copy-Item .\StrmGuard-0.1.35-4.10.2.0\*.dll $dst -Force
 Start-Service -Name EmbyServer
 ```
 
@@ -204,6 +204,13 @@ OpenSubtitles 现在**只支持 API Key**，在刮削源管理页填 `OpenSubtit
 
 **Q：多版本合并会把文件改名吗？**
 默认 `MultiVersionDryRun = 开`，只出 CSV 报告不改任何文件。确认报告没误判再关掉演练。
+
+**Q：普通 Emby 账号能调 `/StrmGuard/*` 接口吗？**
+不能。Emby 的 `[Authenticated]` 只判断「这个 token 属于某个有效用户」，不代表管理员；
+插件从 0.1.35 起在每个接口内再加一道 `Policy.IsAdministrator` 校验，非管理员一律
+`403`，并在 Emby 日志里记一条 `拒绝非管理员访问 <路径> - <原因>`。
+用 `api_key` 调用按管理员放行（Emby 里 API Key 本身就是管理级凭据，能调所有 admin 接口）。
+唯一例外是已停用的 `/StrmGuard/Proxy`，它固定回 `410`，给旧客户端留的提示。
 
 ## 八、数据在哪、怎么备份
 
